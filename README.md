@@ -55,9 +55,9 @@ The source is in `extension/` (the Chrome/Edge manifest). The build writes the F
 ## Releasing
 
 1. Change `"version"` in `extension/manifest.json` (for example to `1.0.1`).
-2. Push to `main`, then push the tag `v1.0.1`.
+2. Push to `main`. (Pushing the tag `v1.0.1` works too.)
 
-GitHub Actions builds both packages and publishes a release with `SnipHawk-1.0.1.zip` (Chrome/Edge, which the Bytehawk Studio Launcher installs) and `SnipHawk-1.0.1-firefox.zip`.
+When `main` has a version that hasn't been released yet, GitHub Actions builds both packages and publishes release `v1.0.1` with `SnipHawk-1.0.1.zip` (Chrome/Edge, which the Bytehawk Studio Launcher installs) and `SnipHawk-1.0.1-firefox.zip`.
 
 **Signed Firefox builds:** Firefox only installs add-ons that Mozilla has signed. Create API keys at [addons.mozilla.org → Developer Hub → Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) and add them to this repo as the secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. From then on each release also gets `SnipHawk-<version>.xpi`, signed for self-distribution (it isn't listed on the add-ons site).
 

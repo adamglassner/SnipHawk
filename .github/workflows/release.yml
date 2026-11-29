@@ -1,7 +1,8 @@
 name: Build and release
 
-# Push a tag like v1.0.1 (matching "version" in extension/manifest.json) to publish a release.
-# Pushes to main and pull requests only build and check the packages.
+# A push to main whose extension/manifest.json "version" hasn't been released yet publishes
+# release v<version> (pushing a tag like v1.0.1 works too). Other pushes and pull requests
+# only build and check the packages.
 on:
   push:
     branches: [main]
@@ -34,16 +35,26 @@ jobs:
       - name: Build Chrome/Edge and Firefox packages
         run: node scripts/build.js
 
-      - name: Check the tag matches the manifest version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Decide whether to release
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           v=$(node -p "require('./extension/manifest.json').version")
-          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} doesn't match manifest version $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match manifest version $v"; exit 1; }
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ] && ! gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # Firefox only installs signed add-ons. Add the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET
       # (addons.mozilla.org → Developer Hub → Manage API Keys) to get a signed .xpi in each release.
       - name: Sign for Firefox (unlisted, self-distributed)
-        if: startsWith(github.ref, 'refs/tags/v') && env.AMO_JWT_ISSUER != ''
+        if: steps.rel.outputs.release == 'true' && env.AMO_JWT_ISSUER != ''
         run: |
           v=$(node -p "require('./extension/manifest.json').version")
           npx --yes web-ext@8 sign --channel=unlisted --source-dir dist/firefox --artifacts-dir dist/signed \
@@ -59,10 +70,12 @@ jobs:
           if-no-files-found: error
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.rel.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          name: SnipHawk ${{ github.ref_name }}
+          tag_name: v${{ steps.rel.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: SnipHawk ${{ steps.rel.outputs.version }}
           generate_release_notes: true
           files: |
             dist/*.zip
