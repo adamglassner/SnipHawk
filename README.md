@@ -1,0 +1,70 @@
+<p align="center"><img src="extension/icons/icon128.png" width="96" alt="SnipHawk"></p>
+
+# SnipHawk
+
+**Type less. Say more.** SnipHawk is a fast, private text expander for **Google Chrome, Microsoft Edge and Firefox**, from Bytehawk Studio. Type a short abbreviation like `brb`, press **Shift+Space**, and it turns into the full text: an email reply, your address, a signature, today's date.
+
+Your snippets stay on your computer, or in your own browser sync. Nothing is sent to Bytehawk or anyone else.
+
+## Features
+
+| | |
+|---|---|
+| **Snippets** | Abbreviations that expand into any text, organized in folders. Expand with **Shift+Space** (or Ctrl+Space, Alt+Space, Ctrl+Shift+Space or Tab). Case-insensitive by default. |
+| **Placeholders** | Write `%name%` in a snippet. After it expands the placeholder is selected; type over it, then press **Tab** for the next one. |
+| **Cursor position** | `[[%c]]` sets where the cursor lands after expanding. |
+| **Clipboard** | `[[%p]]` puts in whatever you last copied. |
+| **Dates and times** | `[[%d(dddd, MMMM Do, YYYY)]]` in any format, and relative ones like `[[%d(MMM D\|+1w -2h)]]`. Also `[[%date]]`, `[[%time]]`, `[[%day]]`, `[[%month]]`, `[[%year]]`. |
+| **Embedded snippets** | `[[=brb]]` or `[[%s(brb)]]` puts one snippet inside another. |
+| **Page info** | `[[%url]]`, `[[%title]]`, `[[%domain]]`, and URL parts with `[[%u(host)]]`, `[[%u(path)]]`, `[[%u(q)]]`, `[[%u(param:id)]]` and more. `[[%version]]` gives your browser version. |
+| **Math anywhere** | Type `[[15% of 600]]` then `=`, or `[[ 15% of 600 =]]`, and it becomes `90`. Supports `+ - * / ^ ( ) %` and `of`. |
+| **Auto-close pairs** | `( [ { " '` close themselves, selected text gets wrapped, Backspace removes an empty pair. Add your own pairs (like `<` `>`). Skipped in code editors and after letters, so `don't` still works. |
+| **Tab key** | Optionally make Tab insert spaces in text boxes. |
+| **Right-click menu** | Insert any snippet into a text box, save selected text as a new snippet, or turn SnipHawk off on a site. |
+| **Address bar** | Type `sh`, a space, then text with abbreviations, and press Enter to expand and search. |
+| **Toolbar popup** | Search snippets, insert or copy them, and switch SnipHawk on or off for the current site. |
+| **Blocked sites** | Turn SnipHawk off on chosen sites (`example.com`, `*.example.com` or `example.com/some/page`). |
+| **Storage** | On this computer, or synced with your Chrome, Edge or Firefox sign-in. Switch any time. |
+| **Backup & restore** | Back up to a `.json` file, restore (add to yours or replace), print your snippets, and go back to any of your last 20 versions. Imports **ProKeys** backups too. |
+| **Themes** | System, Light and Dark, in Bytehawk's Hawkline sidebar design. |
+
+SnipHawk works in normal text boxes, text areas and rich editors (Gmail, Outlook on the web, most chat and comment boxes). Password, email and number boxes don't allow it, and editors that draw their own text (like Google Docs pages) ignore it.
+
+## Install
+
+### With the Bytehawk Studio Launcher (Chrome and Edge)
+
+Open **Browser Extensions** in the launcher, click **Download** on SnipHawk, then **Add to browser** and follow the steps. The launcher keeps it up to date.
+
+### By hand
+
+Download the latest files from [Releases](https://github.com/adamglassner/SnipHawk/releases):
+
+* **Chrome / Edge:** unzip `SnipHawk-<version>.zip` into a folder that you keep. Open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, click **Load unpacked** and choose the folder.
+* **Firefox:** open `SnipHawk-<version>.xpi` in Firefox and click **Add**. (The `.xpi` is the Mozilla-signed build. Releases made before signing was set up only have `SnipHawk-<version>-firefox.zip`, which can be tried through `about:debugging` → *This Firefox* → **Load Temporary Add-on**, until Firefox restarts.) In Firefox, allow SnipHawk to run on all sites if it asks.
+
+## Building
+
+```
+node scripts/build.js      # makes dist/SnipHawk-<version>.zip and dist/SnipHawk-<version>-firefox.zip
+node tests/core.test.js    # tests for the expansion engine, math and dates
+```
+
+The source is in `extension/` (the Chrome/Edge manifest). The build writes the Firefox manifest from it: background scripts instead of a service worker, `options_ui`, and the add-on id `sniphawk@bytehawk.studio`.
+
+## Releasing
+
+1. Change `"version"` in `extension/manifest.json` (for example to `1.0.1`).
+2. Push to `main`, then push the tag `v1.0.1`.
+
+GitHub Actions builds both packages and publishes a release with `SnipHawk-1.0.1.zip` (Chrome/Edge, which the Bytehawk Studio Launcher installs) and `SnipHawk-1.0.1-firefox.zip`.
+
+**Signed Firefox builds:** Firefox only installs add-ons that Mozilla has signed. Create API keys at [addons.mozilla.org → Developer Hub → Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) and add them to this repo as the secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. From then on each release also gets `SnipHawk-<version>.xpi`, signed for self-distribution (it isn't listed on the add-ons site).
+
+## Privacy
+
+SnipHawk has no servers, no analytics and no tracking. It reads the text box you're typing in only to find abbreviations, and it reads the clipboard only when a snippet uses `[[%p]]`.
+
+---
+
+© Bytehawk Studio

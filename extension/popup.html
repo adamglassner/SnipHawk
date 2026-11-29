@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>SnipHawk</title>
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <img src="icons/icon32.png" alt="">
+    <b>SnipHawk</b>
+    <span class="spacer"></span>
+    <button class="btn sm icon ghost" id="new" title="New snippet"><span data-icon="plus"></span></button>
+    <button class="btn sm icon ghost" id="opts" title="Open SnipHawk"><span data-icon="settings"></span></button>
+  </header>
+  <div class="search">
+    <span data-icon="search"></span>
+    <input class="input" id="q" placeholder="Search snippets" autocomplete="off" autofocus>
+  </div>
+  <div class="list" id="list"></div>
+  <footer class="foot">
+    <label class="site">
+      <span class="site-text"><b id="site-name">This site</b><small id="site-sub"></small></span>
+      <span class="switch"><input type="checkbox" id="site-on"><span class="track"></span></span>
+    </label>
+  </footer>
+  <script src="lib/core.js"></script>
+  <script src="lib/store.js"></script>
+  <script src="lib/ui.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

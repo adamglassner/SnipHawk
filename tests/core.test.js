@@ -1,0 +1,34 @@
+require(require("path").join(__dirname, "..", "extension", "lib", "core.js"));
+const c = globalThis.SH.core;
+const assert = require('assert');
+const eq = (a,b,m)=>{ try{assert.deepStrictEqual(a,b)}catch(e){console.log('FAIL',m,JSON.stringify(a),'!=',JSON.stringify(b)); process.exitCode=1; return} console.log('ok ',m) };
+eq(c.evaluateMath('15% of 600'),90,'percent of');
+eq(c.evaluateMath('15% * 600'),90,'percent mul');
+eq(c.evaluateMath('2^3^2'),512,'right assoc pow');
+eq(c.evaluateMath('(1+2)*3 - -1'),10,'parens unary');
+eq(c.evaluateMath('1,000 / 8'),125,'thousands');
+eq(c.evaluateMath('3x4'),12,'x mul');
+eq(c.evaluateMath('hello'),null,'invalid');
+eq(c.evaluateMath('2+'),null,'trailing');
+eq(c.formatNumber(0.1+0.2),'0.3','float fmt');
+const d = new Date(2026,10,29,15,7,5);
+eq(c.formatDate(d,'dddd, MMMM Do, YYYY h:mm A'),'Sunday, November 29th, 2026 3:07 PM','date fmt');
+eq(c.formatDate(d,'[Today is] ddd'),'Today is Sun','literal');
+eq(c.formatDate(c.shiftDate(new Date(2026,0,31),'+1M'),'YYYY-MM-DD'),'2026-02-28','month clamp');
+eq(c.formatDate(c.shiftDate(d,'+1w -2h'),'MMM D H'),'Dec 6 13','offsets');
+const snips=[{name:'brb',body:'Be right back!'},{name:'Sig',body:'Thanks, %name%'},{name:'a',body:'[[=b]]'},{name:'b',body:'[[=a]]'}];
+const lk=c.makeLookup(snips,false);
+eq(c.matchAbbreviation('ok (brb',lk).length,3,'tail match');
+eq(c.matchAbbreviation('xbrb',lk),null,'no mid-word match');
+eq(c.matchAbbreviation('sig',lk).snippet.name,'Sig','case-insensitive');
+eq(c.makeLookup(snips,true)('sig'),null,'case-sensitive');
+eq(c.isBlocked(['*.google.com'],'https://mail.google.com/x'),true,'wildcard block');
+eq(c.isBlocked(['google.com'],'https://notgoogle.com/'),false,'no false block');
+eq(c.isBlocked(['example.com/app'],'https://www.example.com/app/1'),true,'path block');
+eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-name%'],'placeholders');
+(async()=>{
+ const ctx={getSnippet:lk,getClipboard:async()=>'CLIP',url:'https://ex.com/p?q=1&id=7#top',title:'T',now:d};
+ eq(await c.expandBody('Hi [[%c]]there [[%p]] [[%u(param:id)]] [[%u(host)]] [[%s(brb)]] [[=brb]] [[ 2+3 =]] [[%d(MMM D|+1d)]] [[nope]]',ctx),
+   {text:'Hi there CLIP 7 ex.com Be right back! Be right back! 5 Nov 30 [[nope]]',caret:3},'macros');
+ const r=await c.expandBody('[[=a]]',ctx); eq(typeof r.text,'string','recursion bounded');
+})();

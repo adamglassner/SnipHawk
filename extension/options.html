@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SnipHawk</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="">
+        <div>
+          <div class="brand-name">SnipHawk</div>
+          <div class="brand-sub">by Bytehawk Studio</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button data-view="snippets" class="on"><span data-icon="snippets"></span>Snippets<span class="count" id="nav-count"></span></button>
+        <button data-view="settings"><span data-icon="settings"></span>Settings</button>
+        <button data-view="blocklist"><span data-icon="block"></span>Blocked sites</button>
+        <button data-view="backup"><span data-icon="backup"></span>Backup &amp; restore</button>
+        <button data-view="help"><span data-icon="help"></span>Help &amp; macros</button>
+        <button data-view="about"><span data-icon="info"></span>About</button>
+      </nav>
+      <div class="side-foot">
+        <label class="power">
+          <span data-icon="power"></span>
+          <span class="power-text"><b id="power-label">SnipHawk is on</b><small id="power-sub">Press <kbd id="hk-side">Shift+Space</kbd> after an abbreviation</small></span>
+          <span class="switch"><input type="checkbox" id="power" checked><span class="track"></span></span>
+        </label>
+        <div class="storage-pill" id="storage-pill"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- Snippets -->
+      <section class="view on" id="view-snippets">
+        <header class="view-head">
+          <div>
+            <h1>Snippets</h1>
+            <p class="sub">Type an abbreviation, then press <kbd class="hk">Shift+Space</kbd> to expand it anywhere you type.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn" id="new-folder"><span data-icon="folderPlus"></span>New folder</button>
+            <button class="btn primary" id="new-snippet"><span data-icon="plus"></span>New snippet</button>
+          </div>
+        </header>
+        <div class="snip-layout">
+          <div class="folders" id="folders"></div>
+          <div class="list-pane">
+            <div class="search">
+              <span data-icon="search"></span>
+              <input class="input" id="search" placeholder="Search snippets" autocomplete="off">
+            </div>
+            <div class="list" id="list"></div>
+          </div>
+          <div class="editor" id="editor"></div>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section class="view" id="view-settings">
+        <header class="view-head"><div><h1>Settings</h1><p class="sub">How SnipHawk behaves while you type.</p></div></header>
+        <div class="cards">
+          <div class="card">
+            <h2><span data-icon="keyboard"></span>Expanding</h2>
+            <div class="row">
+              <div><b>Expansion hotkey</b><small>Press this right after an abbreviation to expand it.</small></div>
+              <select class="input narrow" id="set-hotkey">
+                <option>Shift+Space</option>
+                <option>Ctrl+Space</option>
+                <option>Alt+Space</option>
+                <option>Ctrl+Shift+Space</option>
+                <option>Tab</option>
+              </select>
+            </div>
+            <div class="row">
+              <div><b>Case-sensitive abbreviations</b><small>When off, “BRB” and “brb” both expand the snippet named brb.</small></div>
+              <label class="switch"><input type="checkbox" id="set-case"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Math</b><small>Type <code>[[15% of 600]]</code> then <kbd>=</kbd>, or <code>[[ 15% of 600 =]]</code>, to get the answer.</small></div>
+              <label class="switch"><input type="checkbox" id="set-math"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Tab key inserts spaces</b><small>Tab adds spaces in text boxes instead of moving to the next field. Placeholders still use Tab.</small></div>
+              <div class="inline">
+                <input class="input tiny" type="number" min="1" max="8" id="set-tabsize" title="Number of spaces">
+                <label class="switch"><input type="checkbox" id="set-tab"><span class="track"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="braces"></span>Auto-close brackets and quotes</h2>
+            <div class="row">
+              <div><b>Auto-close pairs</b><small>Typing an opening character adds its closing one. Selected text gets wrapped.</small></div>
+              <label class="switch"><input type="checkbox" id="set-pairs"><span class="track"></span></label>
+            </div>
+            <div class="pairs" id="pairs"></div>
+            <div class="pair-add">
+              <input class="input tiny" id="pair-open" maxlength="2" placeholder="<">
+              <input class="input tiny" id="pair-close" maxlength="2" placeholder=">">
+              <button class="btn sm" id="pair-add"><span data-icon="plus"></span>Add pair</button>
+              <button class="btn sm ghost" id="pair-reset">Reset to defaults</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="layers"></span>Storage</h2>
+            <div class="storage-choice" id="storage-choice">
+              <button data-mode="local"><span data-icon="laptop"></span><b>On this computer</b><small>Up to many thousands of snippets. Stays on this PC.</small></button>
+              <button data-mode="sync"><span data-icon="cloud"></span><b>Sync with my browser</b><small>Follows your Chrome, Edge or Firefox sign-in to other computers. About 100 KB of space.</small></button>
+            </div>
+            <div class="meter" id="sync-meter" hidden><div class="meter-bar"><i></i></div><small></small></div>
+            <p class="hint">Either way, your snippets never go to any Bytehawk server or anyone else's.</p>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="settings"></span>Appearance</h2>
+            <div class="row">
+              <div><b>Theme</b><small>For this page and the toolbar popup.</small></div>
+              <div class="seg" id="set-theme">
+                <button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Blocklist -->
+      <section class="view" id="view-blocklist">
+        <header class="view-head"><div><h1>Blocked sites</h1><p class="sub">SnipHawk stays completely off on these sites. You can also right-click a page and choose <i>SnipHawk: turn off on this site</i>.</p></div></header>
+        <div class="cards">
+          <div class="card">
+            <div class="block-add">
+              <input class="input" id="block-input" placeholder="example.com, *.example.com or example.com/some/page">
+              <button class="btn primary" id="block-add"><span data-icon="plus"></span>Block</button>
+            </div>
+            <div class="block-list" id="block-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Backup -->
+      <section class="view" id="view-backup">
+        <header class="view-head"><div><h1>Backup &amp; restore</h1><p class="sub">Save your snippets to a file, bring them back, or go back to an earlier version.</p></div></header>
+        <div class="cards">
+          <div class="card">
+            <h2><span data-icon="backup"></span>Your data</h2>
+            <div class="tiles">
+              <button class="tile" id="export"><span data-icon="backup"></span><b>Back up to a file</b><small>Downloads a .json file with every snippet, folder and setting.</small></button>
+              <button class="tile" id="import"><span data-icon="upload"></span><b>Restore from a file</b><small>SnipHawk backups, and ProKeys backups too.</small></button>
+              <button class="tile" id="print"><span data-icon="printer"></span><b>Print snippets</b><small>A clean list of every abbreviation and its text.</small></button>
+            </div>
+            <input type="file" id="import-file" accept=".json,.txt,application/json" hidden>
+          </div>
+          <div class="card">
+            <h2><span data-icon="history"></span>Earlier versions</h2>
+            <p class="hint" style="margin-top:-4px">SnipHawk keeps your last 20 versions automatically, so a mistake is easy to undo.</p>
+            <div class="revs" id="revs"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Help -->
+      <section class="view" id="view-help">
+        <header class="view-head"><div><h1>Help &amp; macros</h1><p class="sub">Everything you can put in a snippet.</p></div></header>
+        <div class="cards help" id="help"></div>
+      </section>
+
+      <!-- About -->
+      <section class="view" id="view-about">
+        <div class="about">
+          <img src="icons/icon128.png" alt="" width="96" height="96">
+          <h1>SnipHawk</h1>
+          <p class="ver" id="about-ver"></p>
+          <p>Type less. Say more. A fast, private text expander for Chrome, Edge and Firefox.</p>
+          <div class="about-links">
+            <a class="btn" href="https://github.com/adamglassner/SnipHawk" target="_blank" rel="noopener"><span data-icon="external"></span>GitHub</a>
+            <a class="btn" href="https://github.com/adamglassner/SnipHawk/releases" target="_blank" rel="noopener"><span data-icon="history"></span>Release notes</a>
+          </div>
+          <p class="copy">© Bytehawk Studio</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="lib/core.js"></script>
+  <script src="lib/store.js"></script>
+  <script src="lib/ui.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

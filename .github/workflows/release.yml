@@ -1,0 +1,69 @@
+name: Build and release
+
+# Push a tag like v1.0.1 (matching "version" in extension/manifest.json) to publish a release.
+# Pushes to main and pull requests only build and check the packages.
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check scripts
+        run: for f in extension/*.js extension/lib/*.js scripts/*.js; do node --check "$f"; done
+
+      - name: Engine tests
+        run: node tests/core.test.js
+
+      - name: Build Chrome/Edge and Firefox packages
+        run: node scripts/build.js
+
+      - name: Check the tag matches the manifest version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=$(node -p "require('./extension/manifest.json').version")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} doesn't match manifest version $v"; exit 1; }
+
+      # Firefox only installs signed add-ons. Add the repository secrets AMO_JWT_ISSUER and AMO_JWT_SECRET
+      # (addons.mozilla.org → Developer Hub → Manage API Keys) to get a signed .xpi in each release.
+      - name: Sign for Firefox (unlisted, self-distributed)
+        if: startsWith(github.ref, 'refs/tags/v') && env.AMO_JWT_ISSUER != ''
+        run: |
+          v=$(node -p "require('./extension/manifest.json').version")
+          npx --yes web-ext@8 sign --channel=unlisted --source-dir dist/firefox --artifacts-dir dist/signed \
+            --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET" --approval-timeout 900000
+          mv dist/signed/*.xpi "dist/SnipHawk-$v.xpi"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnipHawk
+          path: |
+            dist/*.zip
+            dist/*.xpi
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SnipHawk ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.zip
+            dist/*.xpi
