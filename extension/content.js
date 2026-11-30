@@ -5,8 +5,13 @@
  */
 (function () {
   'use strict';
-  if (window.__snipHawkLoaded) return;
-  window.__snipHawkLoaded = true;
+  // One SnipHawk per page. After an update the old copy is cut off from the extension;
+  // the new copy (injected into open tabs on update) switches it off and takes over.
+  const alive = () => { try { return !!chrome.runtime.id; } catch (e) { return false; } };
+  const version = (() => { try { return chrome.runtime.getManifest().version; } catch (e) { return ''; } })();
+  const prev = window.__snipHawk;
+  if (prev && prev.version === version && prev.alive()) return;
+  if (prev) try { prev.stop(); } catch (e) { /* already gone */ }
 
   const { core, store, rich } = globalThis.SH;
 
@@ -35,6 +40,9 @@
 
   refresh();
   try { store.onChange(refresh); } catch (e) { /* context gone */ }
+  // Safety net: pick up changes when coming back to this tab.
+  const onVisible = () => { if (document.visibilityState === 'visible' && alive()) refresh(); };
+  document.addEventListener('visibilitychange', onVisible);
 
   /* ------------------------------------------------------------- editables */
 
@@ -334,6 +342,7 @@
 
   function onKeyDown(e) {
     if (!active || e.isComposing || e.defaultPrevented) return;
+    if (!alive()) { window.__snipHawk && window.__snipHawk.stop(); return; }
     const el = editableOf(e.composedPath ? e.composedPath()[0] : e.target) || editableOf(deepActive());
     if (!el) return;
 
@@ -419,8 +428,19 @@
     e.stopImmediatePropagation();
   }
 
+  const onMouseDown = () => { session = null; };
   window.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('mousedown', () => { session = null; }, true);
+  window.addEventListener('mousedown', onMouseDown, true);
+  window.__snipHawk = {
+    alive,
+    version,
+    stop() {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('visibilitychange', onVisible);
+    },
+  };
 
   /* ------------------------------------------------- messages (menu, popup) */
 

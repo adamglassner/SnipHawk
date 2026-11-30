@@ -81,22 +81,33 @@
     saveTimer = setTimeout(flush, 600);
   }
 
-  async function flush(revision) {
+  let saving = Promise.resolve();
+
+  /** Saves now. Saves run one after another, so a click on Save never races an autosave. */
+  function flush(revision) {
     clearTimeout(saveTimer);
+    saving = saving.then(() => doSave(revision), () => doSave(revision));
+    return saving;
+  }
+
+  async function doSave(revision) {
     setStatus('saving');
+    // Keep the same data object: the open editor holds references into it, so replacing it
+    // would make every edit after the first save go to a stale copy and get lost.
+    dirty = false;
     try {
       lastOwnSave = Date.now();
-      data = await store.save(data, revision ? { revision } : {});
+      await store.save(data, revision ? { revision } : {});
       lastOwnSave = Date.now();
-      dirty = false;
-      setStatus('saved');
+      if (dirty) setStatus('pending'); // typed more while saving: the next autosave picks it up
+      else setStatus('saved');
       renderSide();
     } catch (e) {
-      dirty = false;
-      setStatus('error', e && e.message);
+      dirty = true;
+      setStatus('error', 'Not saved');
       const msg = /QUOTA/i.test(String(e)) ?
-        'Browser sync is full. Switch Storage to "On this computer" in Settings, or remove some snippets.' :
-        'Couldn\'t save: ' + (e && e.message || e);
+        'Not saved: browser sync is full. Switch Storage to "On this computer" in Settings, or remove some snippets.' :
+        'Not saved: ' + (e && e.message || e);
       toast(msg, 'error');
     }
   }

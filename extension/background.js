@@ -13,8 +13,23 @@ const MENU_LIMIT = 60;
 chrome.runtime.onInstalled.addListener(async (details) => {
   await store.load(); // creates the starter snippets on first run
   buildMenus();
+  injectIntoOpenTabs();
   if (details.reason === 'install') chrome.runtime.openOptionsPage();
 });
+
+/**
+ * Browsers only add content scripts to pages opened after the extension is installed or
+ * updated, so tabs that were already open would have no SnipHawk until reloaded. Add it now.
+ */
+async function injectIntoOpenTabs() {
+  if (!chrome.scripting) return;
+  const files = chrome.runtime.getManifest().content_scripts[0].js;
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'] });
+  await Promise.all(tabs.map((tab) => chrome.scripting.executeScript({
+    target: { tabId: tab.id, allFrames: true },
+    files,
+  }).catch(() => { /* pages the browser protects, like the web store */ })));
+}
 
 chrome.runtime.onStartup.addListener(buildMenus);
 store.onChange(debounce(buildMenus, 400));
