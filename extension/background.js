@@ -82,14 +82,15 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'root', title: 'SnipHawk: insert a snippet', contexts: ['editable'] });
 
   const sorted = [...snippets].sort((a, b) => a.name.localeCompare(b.name));
+  const lookup = core.makeLookup(snippets, data.settings.caseSensitive);
   let count = 0;
   const add = (s, parentId) => {
     if (count++ >= MENU_LIMIT) return;
-    const preview = s.body.replace(/\s+/g, ' ').slice(0, 40);
+    const preview = core.humanize(s.body, lookup).slice(0, 40);
     chrome.contextMenus.create({
       id: 'snip:' + s.id,
       parentId,
-      title: `${s.name}  —  ${preview}${s.body.length > 40 ? '…' : ''}`.replace(/&/g, '&&'),
+      title: `${s.name}  —  ${preview}${preview.length >= 40 ? '…' : ''}`.replace(/&/g, '&&'),
       contexts: ['editable'],
     });
   };

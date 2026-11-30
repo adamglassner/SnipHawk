@@ -52,6 +52,12 @@
         s('hello', 'Hi %name%,\n\n[[%c]]\n\nThanks,\n%your-name%', f1),
         s('pasted', 'Here is what I copied: [[%p]]', f1),
         s('brbty', '[[=brb]] [[=ty]]', f1),
+        {
+          ...s('sig', 'Best regards,\n%your-name%\nBytehawk Studio', f1),
+          html: '<div style="font-family: Segoe UI, Arial, sans-serif; font-size: 11pt; color: #1f2937;">Best regards,<br>' +
+            '<b style="font-size: 13pt; color: #b45309;">%your-name%</b><br>' +
+            '<span style="color: #6b7280;">Bytehawk Studio</span></div>',
+        },
         s('today', '[[%d(dddd, MMMM Do, YYYY)]]', f2),
         s('now', '[[%d(h:mm A)]]', f2),
         s('nextweek', '[[%d(dddd, MMM D|+1w)]]', f2),
@@ -69,13 +75,18 @@
     const ids = new Set(folders.map((f) => f.id));
     const snippets = (Array.isArray(d.snippets) ? d.snippets : [])
       .filter((s) => s && typeof s.name === 'string')
-      .map((s) => ({
-        id: s.id || uid(),
-        name: s.name,
-        body: typeof s.body === 'string' ? s.body : '',
-        folderId: ids.has(s.folderId) ? s.folderId : null,
-        updated: s.updated || Date.now(),
-      }));
+      .map((s) => {
+        const out = {
+          id: s.id || uid(),
+          name: s.name,
+          body: typeof s.body === 'string' ? s.body : '',
+          folderId: ids.has(s.folderId) ? s.folderId : null,
+          updated: s.updated || Date.now(),
+        };
+        // Formatted snippets keep their HTML; body is always the plain-text version.
+        if (typeof s.html === 'string' && s.html) out.html = s.html;
+        return out;
+      });
     return { settings, folders, snippets };
   }
 

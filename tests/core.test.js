@@ -32,3 +32,23 @@ eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-
    {text:'Hi there CLIP 7 ex.com Be right back! Be right back! 5 Nov 30 [[nope]]',caret:3},'macros');
  const r=await c.expandBody('[[=a]]',ctx); eq(typeof r.text,'string','recursion bounded');
 })();
+(async()=>{
+ const c = globalThis.SH.core;
+ const snips=[{name:'sig',body:'Adam',html:'<b>Adam</b>'},{name:'plain',body:'a<b\nc'},{name:'empty',body:'',html:''}];
+ const lk=c.makeLookup(snips,false);
+ const ctx={html:true,getSnippet:lk,getClipboard:async()=>'<x>',url:'https://ex.com/',title:'T',now:new Date(2026,10,29)};
+ const r=await c.expandBody('<p>Hi [[%p]] [[=sig]] [[=plain]] [[=empty]]|[[%d(<b>MMM</b>&nbsp;D)]] [[%c]]</p>',ctx);
+ const ok = r.text === '<p>Hi &lt;x&gt; <b>Adam</b> a&lt;b<br>c |Nov 29 '+c.CARET_MARK+'</p>' && r.caret === -1;
+ console.log(ok ? 'ok  html mode' : 'FAIL html mode ' + JSON.stringify(r)); if(!ok) process.exitCode=1;
+})();
+{
+ const c = globalThis.SH.core; const f=(d)=>c.formatDate(d,'YYYY-MM-DD HH:mm');
+ const base = new Date(2026,10,30,10,40); // Monday
+ const t=(o,exp)=>{const r=f(c.shiftDate(base,o)); console.log(r===exp?'ok  shift '+o:'FAIL shift '+o+' got '+r+' want '+exp); if(r!==exp) process.exitCode=1;};
+ t('tomorrow','2026-12-01 10:40'); t('yesterday','2026-11-29 10:40'); t('in 3 days','2026-12-03 10:40');
+ t('2 weeks ago','2026-11-16 10:40'); t('+1 month','2026-12-30 10:40'); t('+1M','2026-12-30 10:40'); t('+30m','2026-11-30 11:10');
+ t('+2 hours','2026-11-30 12:40'); t('next week','2026-12-07 10:40'); t('next monday','2026-12-07 10:40'); t('monday','2026-11-30 10:40');
+ t('friday','2026-12-04 10:40'); t('last friday','2026-11-27 10:40'); t('+1d','2026-12-01 10:40'); t('','2026-11-30 10:40');
+ const w=(fmt,exp)=>{const r=c.formatDate(base,fmt); console.log(r===exp?'ok  fmt '+fmt:'FAIL fmt '+fmt+' got '+r); if(r!==exp) process.exitCode=1;};
+ w('Due D','Due 30'); w('dddd [at] h:mm A','Monday at 10:40 AM'); w('Do of MMMM','30th of November'); w('HHmm','1040'); w('M/D/YY','11/30/26');
+}

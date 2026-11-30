@@ -22,12 +22,24 @@
     return n + ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
   }
 
-  const DATE_TOKEN = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|Mo|M|Do|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|Z/g;
+  const TOKENS = 'YYYY|YY|MMMM|MMM|MM|Mo|M|Do|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|Z';
+  const TOKEN_RE = new RegExp(TOKENS, 'g');
+  const ALL_TOKENS = new RegExp('^(?:' + TOKENS + ')+$');
 
-  /** Formats a date with moment-style tokens. Text in [brackets] is kept as is. */
+  /**
+   * Formats a date with moment-style tokens. Text in [brackets] is kept as is, and so is any
+   * word that isn't made only of tokens, so "Due D" gives "Due 30" (not "30ue 30").
+   */
   function formatDate(date, format) {
-    return String(format).replace(DATE_TOKEN, (tok, literal) => {
+    return String(format).replace(/\[([^\]]*)\]|[A-Za-z]+/g, (run, literal) => {
       if (literal !== undefined) return literal;
+      if (!ALL_TOKENS.test(run)) return run;
+      return run.replace(TOKEN_RE, (tok) => tokenValue(date, tok));
+    });
+  }
+
+  function tokenValue(date, tok) {
+    {
       const h = date.getHours();
       switch (tok) {
         case 'YYYY': return String(date.getFullYear());
@@ -60,35 +72,64 @@
         }
       }
       return tok;
-    });
+    }
+  }
+
+  const UNIT_WORDS = [
+    [/^(s|secs?|seconds?)$/, 's'], [/^(m|mins?|minutes?)$/, 'm'], [/^(h|hrs?|hours?)$/, 'h'],
+    [/^(d|days?)$/i, 'd'], [/^(w|wks?|weeks?)$/i, 'w'], [/^(M|mos?|months?)$/, 'M'], [/^(y|yrs?|years?)$/i, 'y'],
+  ];
+  const unitOf = (u) => { for (const [re, k] of UNIT_WORDS) if (re.test(u)) return k; const l = u.toLowerCase(); for (const [re, k] of UNIT_WORDS) if (k !== 'm' && k !== 'M' && re.test(l)) return k; return /^(mo|mos|months?)$/i.test(u) ? 'M' : /^(min|mins|minutes?)$/i.test(u) ? 'm' : null; };
+
+  function addUnits(d, n, unit) {
+    switch (unit) {
+      case 's': d.setSeconds(d.getSeconds() + n); break;
+      case 'm': d.setMinutes(d.getMinutes() + n); break;
+      case 'h': d.setHours(d.getHours() + n); break;
+      case 'd': d.setDate(d.getDate() + n); break;
+      case 'w': d.setDate(d.getDate() + 7 * n); break;
+      case 'M': {
+        const day = d.getDate();
+        d.setDate(1);
+        d.setMonth(d.getMonth() + n);
+        const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+        d.setDate(Math.min(day, last));
+        break;
+      }
+      case 'y': d.setFullYear(d.getFullYear() + n); break;
+    }
   }
 
   /**
-   * Applies offsets like "+3d -2h +1w +1M -1y +30m +15s" to a copy of the date.
-   * Units: s seconds, m minutes, h hours, d days, w weeks, M months, y years.
+   * Moves a copy of the date. Understands short offsets ("+3d -2h", units s m h d w M y) and words:
+   * "tomorrow", "yesterday", "in 3 days", "2 weeks ago", "+1 month", "next week", "last month",
+   * "next monday", "this friday", "monday" (the next one, today if it is that day).
    */
   function shiftDate(date, offsets) {
     const d = new Date(date.getTime());
-    const re = /([+-])\s*(\d+)\s*([smhdwMy])/g;
+    let text = String(offsets || '').trim();
+    if (!text) return d;
+    text = text.replace(/\btomorrow\b/gi, '+1d').replace(/\byesterday\b/gi, '-1d').replace(/\btoday\b|\bnow\b/gi, '');
+    text = text.replace(/\b(next|last)\s+(week|month|year)\b/gi, (m, w, u) => (w.toLowerCase() === 'next' ? '+1 ' : '-1 ') + u);
+    // Weekdays: "next monday", "this friday", "last tuesday", "monday".
+    text = text.replace(/\b(?:(next|this|last|coming)\s+)?(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)\b/gi, (m, w, day) => {
+      const target = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(day.slice(0, 3).toLowerCase());
+      const cur = d.getDay();
+      let diff;
+      if (w && w.toLowerCase() === 'last') diff = -(((cur - target) + 7) % 7 || 7);
+      else if (w && w.toLowerCase() === 'next') diff = ((target - cur) + 7) % 7 || 7;
+      else diff = ((target - cur) + 7) % 7;
+      d.setDate(d.getDate() + diff);
+      return '';
+    });
+    // "in 3 days", "3 days ago", "+3 days", "-2h", "+1M"
+    const re = /(in\s+)?([+-])?\s*(\d+)\s*([A-Za-z]+)(\s+ago\b)?/g;
     let m;
-    while ((m = re.exec(offsets || ''))) {
-      const n = (m[1] === '-' ? -1 : 1) * parseInt(m[2], 10);
-      switch (m[3]) {
-        case 's': d.setSeconds(d.getSeconds() + n); break;
-        case 'm': d.setMinutes(d.getMinutes() + n); break;
-        case 'h': d.setHours(d.getHours() + n); break;
-        case 'd': d.setDate(d.getDate() + n); break;
-        case 'w': d.setDate(d.getDate() + 7 * n); break;
-        case 'M': {
-          const day = d.getDate();
-          d.setDate(1);
-          d.setMonth(d.getMonth() + n);
-          const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-          d.setDate(Math.min(day, last));
-          break;
-        }
-        case 'y': d.setFullYear(d.getFullYear() + n); break;
-      }
+    while ((m = re.exec(text))) {
+      const unit = unitOf(m[4]);
+      if (!unit) continue;
+      const n = parseInt(m[3], 10) * (m[2] === '-' || m[5] ? -1 : 1);
+      addUnits(d, n, unit);
     }
     return d;
   }
@@ -216,15 +257,25 @@
   }
 
   const CURSOR = '\u0000SH_CURSOR\u0000';
+  /** In formatted (HTML) expansions the cursor spot is marked with this text, found and removed after inserting. */
+  const CARET_MARK = '\u2063\u2063SHCARET\u2063\u2063';
+
+  const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'", '#160': ' ' };
+  /** Macro text written inside formatted snippets: drop tags, decode entities. */
+  const macroText = (s) => s.replace(/<[^>]*>/g, '').replace(/&(#?\w+);/g, (m, e) => (e in ENTITIES ? ENTITIES[e] : m));
 
   /**
    * Expands macros in a snippet body.
    * ctx: { getSnippet(name) -> snippet|null, getClipboard() -> Promise<string>,
    *        url, title, now (Date, for tests) }
+   *        html (true when body is HTML: macro results are escaped, [[%c]] becomes CARET_MARK) }
    * Returns Promise<{ text, caret }> where caret is the index of [[%c]] or -1.
    */
   async function expandBody(body, ctx = {}, depth = 0) {
     const now = ctx.now || new Date();
+    const html = !!ctx.html;
+    const out = (v) => (html ? escHtml(v).replace(/\r?\n/g, '<br>') : v);
     let clip = null;
     const getClip = async () => {
       if (clip === null) {
@@ -239,51 +290,63 @@
     let m;
     while ((m = re.exec(body))) {
       parts.push(body.slice(last, m.index));
-      parts.push(await macro(m[1].trim(), m[0]));
+      parts.push(await macro((html ? macroText(m[1]) : m[1]).trim(), m[0]));
       last = re.lastIndex;
     }
     parts.push(body.slice(last));
     let text = parts.join('');
 
     async function macro(inner, raw) {
-      if (/^%p$/i.test(inner)) return getClip();
-      if (/^%c$/i.test(inner)) return depth === 0 ? CURSOR : '';
+      const v = await macroValue(inner);
+      return v === null ? raw : 'html' in v ? v.html : out(v.text);
+    }
+
+    async function macroValue(inner) {
+      if (/^%p$/i.test(inner)) return { text: await getClip() };
+      if (/^%c$/i.test(inner)) return { html: depth === 0 ? (html ? CARET_MARK : CURSOR) : '', text: '' };
       const embed = inner.match(/^=(.+)$/s) || inner.match(/^%s\((.+)\)$/is);
       if (embed) {
         const name = embed[1].trim();
         const snip = ctx.getSnippet && ctx.getSnippet(name);
-        if (!snip || depth >= 5) return raw;
-        const sub = await expandBody(snip.body, ctx, depth + 1);
-        return sub.text;
+        if (!snip || depth >= 5) return null;
+        if (html) {
+          const src = snip.html || escHtml(snip.body).replace(/\r?\n/g, '<br>');
+          return { html: (await expandBody(src, ctx, depth + 1)).text };
+        }
+        return { text: (await expandBody(snip.body, ctx, depth + 1)).text };
       }
       const d = inner.match(/^%d\((.*)\)$/s);
       if (d) {
         const [fmt, offsets] = splitOnce(d[1], '|');
-        return formatDate(shiftDate(now, offsets), fmt || 'MMMM D, YYYY');
+        return { text: formatDate(shiftDate(now, offsets), fmt || 'MMMM D, YYYY') };
       }
       const u = inner.match(/^%u(?:\((.*)\))?$/is);
-      if (u) return urlPart(ctx.url, (u[1] || '').trim());
+      if (u) return { text: urlPart(ctx.url, (u[1] || '').trim()) };
       // ProKeys-style math in a body: [[ 2+3 =]]
       const eq = inner.match(/^(.+?)=$/s);
       if (eq) {
-        const v = evaluateMath(eq[1]);
-        if (v !== null) return formatNumber(v);
+        const r = evaluateMath(eq[1]);
+        if (r !== null) return { text: formatNumber(r) };
       }
-      switch (inner.toLowerCase()) {
-        case '%date': return now.toLocaleDateString();
-        case '%time': return now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-        case '%day': return DAYS[now.getDay()];
-        case '%month': return MONTHS[now.getMonth()];
-        case '%year': return String(now.getFullYear());
-        case '%version': return browserVersion();
-        case '%url': return ctx.url || '';
-        case '%title': return ctx.title || '';
-        case '%domain': try { return new URL(ctx.url).hostname; } catch (e) { return ''; }
-      }
+      const t = (() => {
+        switch (inner.toLowerCase()) {
+          case '%date': return now.toLocaleDateString();
+          case '%time': return now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+          case '%day': return DAYS[now.getDay()];
+          case '%month': return MONTHS[now.getMonth()];
+          case '%year': return String(now.getFullYear());
+          case '%version': return browserVersion();
+          case '%url': return ctx.url || '';
+          case '%title': return ctx.title || '';
+          case '%domain': try { return new URL(ctx.url).hostname; } catch (e) { return ''; }
+        }
+        return null;
+      })();
+      if (t !== null) return { text: t };
       // [[1+2]] typed into a snippet body: evaluate it.
-      const v = evaluateMath(inner);
-      if (v !== null && /\d/.test(inner)) return formatNumber(v);
-      return raw;
+      const r = evaluateMath(inner);
+      if (r !== null && /\d/.test(inner)) return { text: formatNumber(r) };
+      return null;
     }
 
     const caret = text.indexOf(CURSOR);
@@ -308,6 +371,23 @@
       case 'port': return url.port;
     }
     return url.href;
+  }
+
+  /** Snippet text for lists and menus: dates shown as they'd come out now, other macros in plain words. */
+  function humanize(body, getSnippet, depth = 0) {
+    return String(body).replace(/\[\[(.*?)\]\]/gs, (raw, inner) => {
+      const t = inner.trim();
+      const d = t.match(/^%d\((.*)\)$/s);
+      if (d) { const [fmt, off] = splitOnce(d[1], '|'); return formatDate(shiftDate(new Date(), off), fmt || 'MMMM D, YYYY'); }
+      if (/^%date$/i.test(t)) return new Date().toLocaleDateString();
+      if (/^%time$/i.test(t)) return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      if (/^%p$/i.test(t)) return '(clipboard)';
+      if (/^%c$/i.test(t)) return '';
+      const e = t.match(/^=(.+)$/s) || t.match(/^%s\((.+)\)$/is);
+      if (e) { const sn = getSnippet && getSnippet(e[1].trim()); return sn && depth < 5 ? humanize(sn.body, getSnippet, depth + 1) : raw; }
+      if (/^%u(\(|$)|^%url$/i.test(t)) return '(page address)';
+      return raw;
+    }).replace(/\s+/g, ' ').trim();
   }
 
   function splitOnce(s, sep) {
@@ -361,6 +441,6 @@
   SH.core = {
     formatDate, shiftDate, evaluateMath, formatNumber, expandBody,
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
-    browserVersion, MONTHS, DAYS,
+    browserVersion, MONTHS, DAYS, CARET_MARK, humanize,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

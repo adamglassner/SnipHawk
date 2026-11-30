@@ -8,7 +8,7 @@
   if (window.__snipHawkLoaded) return;
   window.__snipHawkLoaded = true;
 
-  const { core, store } = globalThis.SH;
+  const { core, store, rich } = globalThis.SH;
 
   let settings = { ...store.DEFAULT_SETTINGS };
   let snippets = [];
@@ -219,6 +219,9 @@
 
   /** Inserts a snippet at the caret (after removing `replaceLength` characters before it). */
   async function insertSnippet(el, snippet, replaceLength = 0) {
+    const formatted = !!snippet.html && !isField(el);
+    if (formatted) return insertFormatted(el, snippet, replaceLength);
+
     const { text, caret } = await core.expandBody(snippet.body, expandCtx());
     el.focus();
     if (replaceLength) selectAround(el, replaceLength);
@@ -232,6 +235,66 @@
     } else {
       session = null;
       if (caret >= 0) moveCaret(el, caret - text.length);
+    }
+  }
+
+  /** Formatted snippets keep their fonts, colors and layout in rich editors (Gmail, Outlook, etc.). */
+  async function insertFormatted(el, snippet, replaceLength) {
+    const ctx = { ...expandCtx(), html: true };
+    const out = await core.expandBody(snippet.html, ctx);
+    const html = rich.sanitize(out.text);
+    el.focus();
+    if (replaceLength) selectAround(el, replaceLength);
+    const doc = el.ownerDocument;
+    let ok = false;
+    try { ok = doc.execCommand('insertHTML', false, html); } catch (e) { ok = false; }
+    if (!ok) {
+      const sel = doc.getSelection();
+      const r = sel.getRangeAt(0);
+      r.deleteContents();
+      const frag = r.createContextualFragment(html);
+      const last = frag.lastChild;
+      r.insertNode(frag);
+      if (last) {
+        r.setStartAfter(last);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    }
+
+    const names = core.placeholderNames(rich.htmlToText(html));
+    const hasCaret = html.includes(core.CARET_MARK);
+    if (names.length) {
+      if (hasCaret) removeMarker(el, false);
+      session = { el, names, from: 0 };
+      selectNextPlaceholder(el);
+    } else {
+      session = null;
+      if (hasCaret) removeMarker(el, true);
+    }
+  }
+
+  /** Removes the [[%c]] marker from a rich editor, optionally leaving the cursor there. */
+  function removeMarker(el, placeCaret) {
+    const doc = el.ownerDocument;
+    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const i = node.data.indexOf(core.CARET_MARK);
+      if (i < 0) continue;
+      const r = doc.createRange();
+      r.setStart(node, i);
+      r.setEnd(node, i + core.CARET_MARK.length);
+      const sel = doc.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      let ok = false;
+      try { ok = doc.execCommand('delete'); } catch (e) { ok = false; }
+      if (!ok) { r.deleteContents(); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); }
+      if (!placeCaret) { /* placeholders take the selection next */ }
+      return;
     }
   }
 

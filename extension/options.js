@@ -1,7 +1,7 @@
 /* SnipHawk options page. © Bytehawk Studio */
 (function () {
   'use strict';
-  const { core, store, ui } = globalThis.SH;
+  const { core, store, ui, rich } = globalThis.SH;
   const { icon, esc, dialog, toast } = ui;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -14,6 +14,7 @@
   let dirty = false;
   let saveTimer = null;
   let lastOwnSave = 0;
+  let lastSavedAt = null;
 
   /* ---------------------------------------------------------------- boot */
 
@@ -45,6 +46,13 @@
       renderEditor();
     }
 
+    window.addEventListener('beforeunload', (e) => {
+      if (!dirty) return;
+      flush();
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
     store.onChange(async () => {
       if (Date.now() - lastOwnSave < 1500 || dirty) return;
       data = await store.load();
@@ -68,13 +76,14 @@
 
   function scheduleSave() {
     dirty = true;
-    setStatus('saving');
+    setStatus('pending');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flush, 600);
   }
 
   async function flush(revision) {
     clearTimeout(saveTimer);
+    setStatus('saving');
     try {
       lastOwnSave = Date.now();
       data = await store.save(data, revision ? { revision } : {});
@@ -96,9 +105,11 @@
     const el = $('#ed-status');
     if (!el) return;
     el.className = 'status' + (kind === 'error' ? ' err' : '');
+    if (kind === 'saved') lastSavedAt = new Date();
     el.innerHTML = kind === 'saving' ? 'Saving…' :
+      kind === 'pending' ? '<span class="dot"></span>Unsaved changes' :
       kind === 'error' ? icon('alert') + esc(msg || 'Not saved') :
-      icon('check') + 'Saved';
+      icon('check') + (lastSavedAt ? 'Saved at ' + core.formatDate(lastSavedAt, 'h:mm A') : 'Saved');
   }
 
   /* ----------------------------------------------------------------- nav */
@@ -276,8 +287,8 @@
     $('#list').innerHTML = items.map((s) => `
       <div class="item ${s.id === selectedId ? 'on' : ''}" data-id="${esc(s.id)}" draggable="true">
         <div class="abbr">${esc(s.name || '(no abbreviation)')}</div>
-        <div class="prev">${esc(s.body.replace(/\s+/g, ' ').slice(0, 90)) || '<i>Empty</i>'}</div>
-        ${folderFilter === 'all' && s.folderId ? `<div class="meta">${icon('folder')}${esc(folderName(s.folderId))}</div>` : ''}
+        <div class="prev">${esc(readable(s.body).slice(0, 90)) || '<i>Empty</i>'}</div>
+        ${(folderFilter === 'all' && s.folderId) || s.html ? `<div class="meta">${s.html ? '<span class="tag">Formatted</span>' : ''}${folderFilter === 'all' && s.folderId ? icon('folder') + esc(folderName(s.folderId)) : ''}</div>` : ''}
       </div>`).join('');
   }
 
@@ -309,21 +320,28 @@
     { icon: 'braces', label: 'Placeholder', insert: '%name%', select: [1, 5], tip: 'A blank to fill in. Tab jumps to the next one.' },
     { icon: 'cursor', label: 'Cursor', insert: '[[%c]]', tip: 'Where the cursor lands after expanding' },
     { icon: 'clipboard', label: 'Clipboard', insert: '[[%p]]', tip: 'What you last copied' },
-    { icon: 'calendar', label: 'Date', insert: '[[%d(MMMM D, YYYY)]]', tip: 'Today\'s date (see Help for formats)' },
-    { icon: 'clock', label: 'Time', insert: '[[%d(h:mm A)]]', tip: 'The current time' },
-    { icon: 'calendar', label: 'Date + 7 days', insert: '[[%d(MMMM D|+7d)]]', tip: 'A date relative to today' },
+    { icon: 'calendar', label: 'Date & time', insert: 'date', tip: 'Today\'s date or time, or one relative to it, in the style you pick' },
     { icon: 'link', label: 'Page URL', insert: '[[%u]]', tip: 'The address of the page you\'re on' },
     { icon: 'snippets', label: 'Embed snippet', insert: null, tip: 'Insert another snippet inside this one' },
     { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when the snippet expands' },
   ];
 
+  const FONTS = ['Arial', 'Calibri', 'Cambria', 'Candara', 'Century Gothic', 'Comic Sans MS', 'Consolas', 'Courier New',
+    'Garamond', 'Georgia', 'Helvetica', 'Lucida Sans', 'Palatino Linotype', 'Segoe UI', 'Tahoma', 'Times New Roman',
+    'Trebuchet MS', 'Verdana'];
+  const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
+
+  let editorCleanup = null;
+
   function renderEditor() {
+    if (editorCleanup) { editorCleanup(); editorCleanup = null; }
     const s = data.snippets.find((x) => x.id === selectedId);
     const ed = $('#editor');
     if (!s) {
       ed.innerHTML = `<div class="empty" style="margin-top:60px">${icon('edit')}<b>Pick a snippet to edit</b>or create a new one.</div>`;
       return;
     }
+    const formatted = !!s.html;
     ed.innerHTML = `
       <div class="ed-top">
         <label class="field"><span>Abbreviation</span>
@@ -337,27 +355,40 @@
           </select>
         </label>
       </div>
-      <label class="field"><span>Text</span></label>
+      <div class="ed-textbar">
+        <span class="ed-label">Text</span>
+        <div class="seg" id="ed-mode" title="Formatted text keeps fonts, colors and layout, for example an email signature">
+          <button data-m="plain" class="${formatted ? '' : 'on'}">Plain text</button>
+          <button data-m="rich" class="${formatted ? 'on' : ''}">Formatted text</button>
+        </div>
+      </div>
       <div class="toolbar">${TOOLS.map((t, i) => `<button class="chip" data-tool="${i}" title="${esc(t.tip)}">${icon(t.icon)}${esc(t.label)}</button>`).join('')}</div>
-      <textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(s.body)}</textarea>
+      <div class="macro-bar" id="ed-macro-bar" hidden></div>
+      ${formatted ? richToolbarHtml() : ''}
+      ${formatted ?
+        `<div class="rich-area paper" id="ed-rich" contenteditable="true" spellcheck="true"></div>
+         <textarea class="input code" id="ed-source" spellcheck="false" hidden></textarea>
+         <div class="hint">Tip: paste a signature from Outlook, Word or Gmail and it keeps its look. Pictures need a web address or can be pasted in.</div>` :
+        `<textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(s.body)}</textarea>`}
       <label class="field" style="margin-top:16px"><span>Preview</span></label>
-      <div class="preview-box" id="ed-preview"></div>
+      <div class="preview-box ${formatted ? 'paper' : ''}" id="ed-preview"></div>
       <div class="ed-foot">
         <div class="status" id="ed-status">${icon('check')}Saved</div>
-        <button class="btn sm" id="ed-copy">${icon('copy')}Copy text</button>
+        <button class="btn sm" id="ed-copy">${icon('copy')}Copy</button>
         <button class="btn sm" id="ed-dup">${icon('layers')}Duplicate</button>
         <button class="btn sm danger" id="ed-del">${icon('trash')}Delete</button>
+        <button class="btn primary" id="ed-save" title="Save now (Ctrl+S). Changes also save by themselves.">${icon('check')}Save</button>
       </div>`;
+    if (dirty) setStatus('pending'); else setStatus('saved');
 
     const nameEl = $('#ed-name');
-    const bodyEl = $('#ed-body');
     nameEl.addEventListener('input', () => {
       const v = nameEl.value.replace(/\s+/g, '');
       if (v !== nameEl.value) nameEl.value = v;
       s.name = v;
       s.updated = Date.now();
       validateName(s);
-      if (s.name) scheduleSave();
+      if (s.name) scheduleSave(); else setStatus('pending');
       const item = $(`.item[data-id="${CSS.escape(s.id)}"] .abbr`);
       if (item) item.textContent = s.name || '(no abbreviation)';
     });
@@ -367,20 +398,22 @@
       flush();
       renderFolders(); renderList();
     });
-    bodyEl.addEventListener('input', () => {
-      s.body = bodyEl.value;
-      s.updated = Date.now();
-      scheduleSave();
-      renderPreview(s);
-      const item = $(`.item[data-id="${CSS.escape(s.id)}"] .prev`);
-      if (item) item.textContent = s.body.replace(/\s+/g, ' ').slice(0, 90);
+
+    $$('#ed-mode button').forEach((b) => b.addEventListener('click', () => switchMode(s, b.dataset.m)));
+
+    let target; // { insert(text, select), currentMacro(), replaceMacro(m, text) }
+    if (formatted) target = bindRich(s);
+    else target = bindPlain(s);
+    currentTarget = target;
+
+    $$('.toolbar .chip').forEach((b) => b.addEventListener('click', () => useTool(TOOLS[+b.dataset.tool], target)));
+
+    $('#ed-save').addEventListener('click', async () => {
+      if (!s.name) { toast('Give the snippet an abbreviation first', 'error'); nameEl.focus(); return; }
+      await flush();
+      if (!dirty) toast('Saved');
     });
-    $$('.toolbar .chip').forEach((b) => b.addEventListener('click', () => useTool(TOOLS[+b.dataset.tool], bodyEl)));
-    $('#ed-copy').addEventListener('click', async () => {
-      const out = await core.expandBody(s.body, previewCtx(true));
-      await navigator.clipboard.writeText(out.text);
-      toast('Copied to the clipboard');
-    });
+    $('#ed-copy').addEventListener('click', () => copySnippet(s));
     $('#ed-dup').addEventListener('click', async () => {
       let name = s.name + '2';
       while (data.snippets.some((x) => x.name === name)) name += '2';
@@ -410,6 +443,319 @@
     renderPreview(s);
   }
 
+  function touch(s) {
+    s.updated = Date.now();
+    scheduleSave();
+    renderPreview(s);
+    const item = $(`.item[data-id="${CSS.escape(s.id)}"] .prev`);
+    if (item) item.textContent = readable(s.body).slice(0, 90);
+  }
+
+  /** Snippet text for lists: dates shown as they'd come out today, other macros in plain words. */
+  function readable(body) {
+    return core.humanize(body, core.makeLookup(data.snippets, data.settings.caseSensitive));
+  }
+
+  async function switchMode(s, mode) {
+    if (mode === 'rich' && !s.html) {
+      s.html = rich.textToHtml(s.body) || '';
+      if (!s.html) s.html = '<br>';
+    } else if (mode === 'plain' && s.html) {
+      if (rich.hasFormatting(s.html)) {
+        const ok = await dialog({
+          title: 'Switch to plain text?', danger: true, okText: 'Remove formatting',
+          message: 'Fonts, colors, bold, links and pictures are removed. The words stay. You can undo this from Backup & restore → Earlier versions.',
+        });
+        if (!ok) return;
+        await flush('Before removing formatting from ' + s.name);
+      }
+      s.body = rich.htmlToText(s.html);
+      delete s.html;
+    } else return;
+    touch(s);
+    renderEditor();
+  }
+
+  /* --- plain text editing --- */
+
+  function bindPlain(s) {
+    const ta = $('#ed-body');
+    ta.addEventListener('input', () => { s.body = ta.value; touch(s); updateMacroBar(); });
+    const updateMacroBar = () => showMacroBar(currentMacro());
+    ta.addEventListener('click', updateMacroBar);
+    ta.addEventListener('keyup', updateMacroBar);
+    const currentMacro = () => findMacroAt(ta.value, ta.selectionStart);
+    return {
+      insert(text, select) {
+        ta.focus();
+        const start = ta.selectionStart;
+        ta.setRangeText(text, start, ta.selectionEnd, 'end');
+        if (select) ta.setSelectionRange(start + select[0], start + select[1]);
+        ta.dispatchEvent(new Event('input'));
+      },
+      currentMacro,
+      replaceMacro(m, text) {
+        ta.focus();
+        ta.setRangeText(text, m.start, m.end, 'end');
+        ta.dispatchEvent(new Event('input'));
+      },
+    };
+  }
+
+  /** The [[...]] macro around position `pos` in text, or null. */
+  function findMacroAt(text, pos) {
+    const re = /\[\[(.*?)\]\]/gs;
+    let m;
+    while ((m = re.exec(text))) {
+      if (pos >= m.index && pos <= m.index + m[0].length) return { start: m.index, end: m.index + m[0].length, raw: m[0], inner: m[1].trim() };
+      if (m.index > pos) break;
+    }
+    return null;
+  }
+
+  let macroBarTarget = null;
+  function showMacroBar(m) {
+    const bar = $('#ed-macro-bar');
+    if (!bar) return;
+    const d = m && parseDateMacro(m.inner);
+    if (!d) { bar.hidden = true; macroBarTarget = null; return; }
+    macroBarTarget = m;
+    bar.hidden = false;
+    bar.innerHTML = `${icon('calendar')}<span>Date &amp; time: <b>${esc(describeDate(d))}</b></span>
+      <button class="btn sm" id="macro-edit">${icon('edit')}Edit</button>`;
+    $('#macro-edit').addEventListener('mousedown', (e) => e.preventDefault());
+    $('#macro-edit').addEventListener('click', () => { if (macroBarTarget) editDate(macroBarTarget); });
+  }
+
+  /* --- formatted (rich) editing --- */
+
+  function richToolbarHtml() {
+    const btn = (cmd, ic, tip, extra = '') => `<button class="rt-btn" data-cmd="${cmd}" title="${esc(tip)}" ${extra}>${ic}</button>`;
+    const sv = (p) => `<svg class="i" viewBox="0 0 24 24">${p}</svg>`;
+    return `
+      <div class="rich-toolbar" id="rt">
+        <select class="rt-select" id="rt-font" title="Font">
+          <option value="">Font</option>
+          ${FONTS.map((f) => `<option value="${esc(f)}" style="font-family:'${esc(f)}'">${esc(f)}</option>`).join('')}
+        </select>
+        <select class="rt-select narrow" id="rt-size" title="Font size">
+          <option value="">Size</option>
+          ${SIZES.map((z) => `<option value="${z}">${z}</option>`).join('')}
+        </select>
+        <span class="rt-sep"></span>
+        ${btn('bold', '<b>B</b>', 'Bold (Ctrl+B)')}
+        ${btn('italic', '<i>I</i>', 'Italic (Ctrl+I)')}
+        ${btn('underline', '<u>U</u>', 'Underline (Ctrl+U)')}
+        ${btn('strikeThrough', '<s>S</s>', 'Strikethrough')}
+        <span class="rt-sep"></span>
+        <label class="rt-btn rt-color" title="Text color"><span class="rt-a">A</span><i id="rt-fore-sw" style="background:#d97706"></i><input type="color" id="rt-fore" value="#d97706"></label>
+        <label class="rt-btn rt-color" title="Highlight color">${sv('<path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>')}<i id="rt-back-sw" style="background:#fde68a"></i><input type="color" id="rt-back" value="#fde68a"></label>
+        <span class="rt-sep"></span>
+        ${btn('insertUnorderedList', sv('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>'), 'Bulleted list')}
+        ${btn('insertOrderedList', sv('<path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6h1v4M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>'), 'Numbered list')}
+        ${btn('justifyLeft', sv('<path d="M3 6h18M3 12h12M3 18h15"/>'), 'Align left')}
+        ${btn('justifyCenter', sv('<path d="M3 6h18M6 12h12M4 18h16"/>'), 'Center')}
+        ${btn('justifyRight', sv('<path d="M3 6h18M9 12h12M6 18h15"/>'), 'Align right')}
+        <span class="rt-sep"></span>
+        ${btn('link', icon('link'), 'Add or change a link')}
+        ${btn('image', sv('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>'), 'Picture from a web address')}
+        ${btn('insertHorizontalRule', sv('<path d="M3 12h18"/>'), 'Line')}
+        ${btn('removeFormat', sv('<path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4L8 20"/><path d="M15 15l5 5M20 15l-5 5"/>'), 'Clear formatting from the selection')}
+        <span class="rt-spacer"></span>
+        <button class="rt-btn rt-text" id="rt-html" title="Edit the HTML source">${icon('braces')}HTML</button>
+      </div>`;
+  }
+
+  function bindRich(s) {
+    const area = $('#ed-rich');
+    const source = $('#ed-source');
+    area.innerHTML = rich.sanitize(s.html);
+    let savedRange = null;
+    try { document.execCommand('styleWithCSS', false, true); } catch (e) { /* ignore */ }
+
+    const sync = () => {
+      s.html = rich.sanitize(area.innerHTML) || '';
+      s.body = rich.htmlToText(s.html);
+      touch(s);
+    };
+    const saveRange = () => {
+      const sel = getSelection();
+      if (sel.rangeCount && area.contains(sel.getRangeAt(0).commonAncestorContainer)) savedRange = sel.getRangeAt(0).cloneRange();
+    };
+    const restoreRange = () => {
+      area.focus();
+      if (savedRange) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); }
+    };
+    const exec = (cmd, val = null) => {
+      restoreRange();
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand(cmd, false, val);
+      saveRange();
+      sync();
+    };
+    const currentMacro = () => {
+      const sel = getSelection();
+      if (!sel.rangeCount) return null;
+      const r = sel.getRangeAt(0);
+      if (!area.contains(r.startContainer) || r.startContainer.nodeType !== 3) return null;
+      const m = findMacroAt(r.startContainer.data, r.startOffset);
+      return m ? { ...m, node: r.startContainer } : null;
+    };
+    const updateMacroBar = () => showMacroBar(currentMacro());
+
+    area.addEventListener('input', () => { sync(); updateMacroBar(); });
+    area.addEventListener('keyup', () => { saveRange(); updateMacroBar(); });
+    area.addEventListener('mouseup', () => { saveRange(); updateMacroBar(); });
+    area.addEventListener('blur', saveRange);
+    area.addEventListener('paste', (e) => {
+      const cd = e.clipboardData;
+      const files = [...(cd.files || [])].filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        files.forEach((f) => {
+          if (f.size > 400 * 1024) { toast('That picture is large. Use a smaller one or a web address.', 'error'); return; }
+          const rd = new FileReader();
+          rd.onload = () => exec('insertHTML', `<img src="${rd.result}" alt="">`);
+          rd.readAsDataURL(f);
+        });
+        return;
+      }
+      const html = cd.getData('text/html');
+      if (html) {
+        e.preventDefault();
+        const body = html.replace(/^[\s\S]*<!--StartFragment-->/i, '').replace(/<!--EndFragment-->[\s\S]*$/i, '');
+        exec('insertHTML', rich.sanitize(body));
+      }
+    });
+
+    const rt = $('#rt');
+    rt.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button.rt-btn')) e.preventDefault(); // keep the selection in the text
+    });
+    rt.addEventListener('click', async (e) => {
+      const b = e.target.closest('button.rt-btn[data-cmd]');
+      if (!b) return;
+      const cmd = b.dataset.cmd;
+      if (cmd === 'link') {
+        const cur = (() => { const sel = getSelection(); const n = sel.anchorNode; const a = n && (n.nodeType === 1 ? n : n.parentElement).closest('a'); return a ? a.getAttribute('href') : ''; })();
+        const url = await dialog({
+          title: 'Link', icon: 'link', okText: cur ? 'Update link' : 'Add link',
+          message: 'Select the words to link first. Leave it empty to remove a link.',
+          input: { label: 'Web address or email', value: cur || 'https://', validate: () => null },
+        });
+        if (url === null) return;
+        if (!url || url === 'https://') { exec('unlink'); return; }
+        const href = /^(https?:|mailto:|tel:)/i.test(url) ? url : (/@/.test(url) ? 'mailto:' + url : 'https://' + url);
+        restoreRange();
+        if (getSelection().isCollapsed) exec('insertHTML', `<a href="${esc(href)}">${esc(url)}</a>`);
+        else exec('createLink', href);
+        return;
+      }
+      if (cmd === 'image') {
+        const url = await dialog({
+          title: 'Add a picture', icon: 'external', okText: 'Add',
+          message: 'Use a picture that is online (for example your company logo), so it shows for everyone you email.',
+          input: { label: 'Picture web address', placeholder: 'https://example.com/logo.png', validate: (v) => /^https?:\/\/\S+$/i.test(v) ? null : 'Use a full web address starting with https://' },
+        });
+        if (!url) return;
+        exec('insertHTML', `<img src="${esc(url)}" alt="" style="max-width: 240px;">`);
+        return;
+      }
+      exec(cmd);
+    });
+
+    $('#rt-font').addEventListener('change', (e) => {
+      if (e.target.value) exec('fontName', e.target.value);
+      e.target.value = '';
+    });
+    $('#rt-size').addEventListener('change', (e) => {
+      const pt = e.target.value;
+      e.target.value = '';
+      if (!pt) return;
+      restoreRange();
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand('fontSize', false, '7');
+      area.querySelectorAll('font[size="7"]').forEach((f) => {
+        const span = document.createElement('span');
+        span.style.fontSize = pt + 'pt';
+        span.append(...f.childNodes);
+        f.replaceWith(span);
+      });
+      area.querySelectorAll('span[style*="xxx-large"]').forEach((sp) => { sp.style.fontSize = pt + 'pt'; });
+      saveRange();
+      sync();
+    });
+    const colorInput = (id, sw, cmd) => {
+      const inp = $(id);
+      inp.addEventListener('mousedown', saveRange);
+      inp.addEventListener('input', () => { $(sw).style.background = inp.value; });
+      inp.addEventListener('change', () => { $(sw).style.background = inp.value; exec(cmd, inp.value); });
+    };
+    colorInput('#rt-fore', '#rt-fore-sw', 'foreColor');
+    colorInput('#rt-back', '#rt-back-sw', 'hiliteColor');
+
+    // HTML source view
+    $('#rt-html').addEventListener('click', () => {
+      const showing = !source.hidden;
+      if (showing) {
+        area.innerHTML = rich.sanitize(source.value);
+        sync();
+        source.hidden = true;
+        area.hidden = false;
+        $('#rt-html').classList.remove('on');
+        $$('#rt .rt-btn[data-cmd], #rt select').forEach((x) => { x.disabled = false; });
+      } else {
+        source.value = s.html.replace(/(<br>|<\/(div|p|li|tr|table|ul|ol|h\d)>)/gi, '$1\n');
+        source.hidden = false;
+        area.hidden = true;
+        $('#rt-html').classList.add('on');
+        $$('#rt .rt-btn[data-cmd], #rt select').forEach((x) => { x.disabled = true; });
+        source.focus();
+      }
+    });
+    source.addEventListener('input', () => {
+      s.html = rich.sanitize(source.value) || '';
+      s.body = rich.htmlToText(s.html);
+      touch(s);
+    });
+
+    return {
+      insert(text, select) {
+        if (!source.hidden) {
+          const st = source.selectionStart;
+          source.setRangeText(text, st, source.selectionEnd, 'end');
+          source.dispatchEvent(new Event('input'));
+          return;
+        }
+        restoreRange();
+        document.execCommand('insertText', false, text);
+        if (select) {
+          const sel = getSelection();
+          for (let i = 0; i < text.length - select[0]; i++) sel.modify('move', 'backward', 'character');
+          for (let i = 0; i < select[1] - select[0]; i++) sel.modify('extend', 'forward', 'character');
+        }
+        saveRange();
+        sync();
+      },
+      currentMacro,
+      replaceMacro(m, text) {
+        if (!m.node || !area.contains(m.node)) return this.insert(text);
+        const r = document.createRange();
+        r.setStart(m.node, m.start);
+        r.setEnd(m.node, Math.min(m.end, m.node.data.length));
+        const sel = getSelection();
+        area.focus();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        document.execCommand('insertText', false, text);
+        saveRange();
+        sync();
+      },
+    };
+  }
+
+  /* --- tools --- */
+
   function validateName(s) {
     const hint = $('#ed-name-hint');
     const nameEl = $('#ed-name');
@@ -424,7 +770,14 @@
     hint.innerHTML = msg ? `<span style="color:var(--danger)">${esc(msg)}</span>` : `Type this, then press <kbd>${esc(data.settings.hotkey)}</kbd>.`;
   }
 
-  async function useTool(tool, ta) {
+  async function useTool(tool, target) {
+    if (tool.insert === 'date') {
+      const m = target.currentMacro();
+      if (m && parseDateMacro(m.inner)) return editDate(m, target);
+      const macro = await dateDialog(null);
+      if (macro) target.insert(macro);
+      return;
+    }
     let text = tool.insert;
     if (text === null) {
       const others = data.snippets.filter((x) => x.id !== selectedId).map((x) => x.name);
@@ -439,11 +792,34 @@
       if (!name) return;
       text = `[[=${name}]]`;
     }
-    ta.focus();
-    const start = ta.selectionStart;
-    ta.setRangeText(text, start, ta.selectionEnd, 'end');
-    if (tool.select) ta.setSelectionRange(start + tool.select[0], start + tool.select[1]);
-    ta.dispatchEvent(new Event('input'));
+    target.insert(text, tool.select);
+  }
+
+  let currentTarget = null;
+  async function editDate(m, target) {
+    target = target || currentTarget;
+    const d = parseDateMacro(m.inner);
+    const macro = await dateDialog(d);
+    if (macro && target) target.replaceMacro(m, macro);
+  }
+
+  async function copySnippet(s) {
+    const ctx = previewCtx(true);
+    const text = (await core.expandBody(s.body, ctx)).text;
+    try {
+      if (s.html && window.ClipboardItem) {
+        const html = rich.sanitize((await core.expandBody(s.html, { ...ctx, html: true })).text).split(core.CARET_MARK).join('');
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        })]);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      toast(s.html ? 'Copied with formatting' : 'Copied to the clipboard');
+    } catch (e) {
+      toast('Couldn\'t copy: ' + e.message, 'error');
+    }
   }
 
   function previewCtx(realClipboard) {
@@ -458,15 +834,252 @@
   let previewSeq = 0;
   async function renderPreview(s) {
     const seq = ++previewSeq;
-    const out = await core.expandBody(s.body, previewCtx(false));
-    if (seq !== previewSeq) return;
-    let text = out.text;
-    if (out.caret >= 0) text = text.slice(0, out.caret) + '\u0002' + text.slice(out.caret);
-    let html = esc(text)
-      .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
-      .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
-      .replace('\u0002', '<mark title="Cursor">|</mark>');
+    let html;
+    if (s.html) {
+      const out = await core.expandBody(s.html, { ...previewCtx(false), html: true });
+      if (seq !== previewSeq) return;
+      html = rich.sanitize(out.text)
+        .replace(/(^|>)([^<]+)/g, (m0, a, txt) => a + txt
+          .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
+          .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
+          .split(core.CARET_MARK).join('<mark title="Cursor">|</mark>'));
+    } else {
+      const out = await core.expandBody(s.body, previewCtx(false));
+      if (seq !== previewSeq) return;
+      let text = out.text;
+      if (out.caret >= 0) text = text.slice(0, out.caret) + '\u0002' + text.slice(out.caret);
+      html = esc(text)
+        .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
+        .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
+        .replace('\u0002', '<mark title="Cursor">|</mark>');
+    }
     $('#ed-preview').innerHTML = html || '<span style="color:var(--text-3)">Nothing yet.</span>';
+  }
+
+  /* ---------------------------------------------------- date & time picker */
+
+  const DATE_PRESETS = [
+    { group: 'Date', fmt: 'dddd, MMMM D, YYYY' },
+    { group: 'Date', fmt: 'dddd, MMMM Do, YYYY' },
+    { group: 'Date', fmt: 'MMMM D, YYYY' },
+    { group: 'Date', fmt: 'MMM D, YYYY' },
+    { group: 'Date', fmt: 'ddd, MMM D' },
+    { group: 'Date', fmt: 'MMMM Do' },
+    { group: 'Date', fmt: 'M/D/YYYY' },
+    { group: 'Date', fmt: 'MM/DD/YYYY' },
+    { group: 'Date', fmt: 'M/D/YY' },
+    { group: 'Date', fmt: 'D/M/YYYY' },
+    { group: 'Date', fmt: 'YYYY-MM-DD' },
+    { group: 'Date', fmt: 'dddd' },
+    { group: 'Date', fmt: 'MMMM YYYY' },
+    { group: 'Time', fmt: 'h:mm A' },
+    { group: 'Time', fmt: 'h:mm:ss A' },
+    { group: 'Time', fmt: 'HH:mm' },
+    { group: 'Date and time', fmt: 'dddd, MMMM D, YYYY [at] h:mm A' },
+    { group: 'Date and time', fmt: 'M/D/YYYY h:mm A' },
+    { group: 'Date and time', fmt: 'YYYY-MM-DD HH:mm' },
+  ];
+
+  const PIECES = [
+    { label: 'Weekday', tok: 'dddd' }, { label: 'Short weekday', tok: 'ddd' },
+    { label: 'Month', tok: 'MMMM' }, { label: 'Short month', tok: 'MMM' }, { label: 'Month number', tok: 'M' }, { label: 'Month 2-digit', tok: 'MM' },
+    { label: 'Day', tok: 'D' }, { label: 'Day with th', tok: 'Do' }, { label: 'Day 2-digit', tok: 'DD' },
+    { label: 'Year', tok: 'YYYY' }, { label: 'Short year', tok: 'YY' },
+    { label: 'Hour (12h)', tok: 'h' }, { label: 'Hour (24h)', tok: 'HH' }, { label: 'Minutes', tok: 'mm' }, { label: 'Seconds', tok: 'ss' },
+    { label: 'AM/PM', tok: 'A' }, { label: 'am/pm', tok: 'a' },
+  ];
+
+  const WHEN = [
+    { v: '', label: 'Now (the moment it expands)' },
+    { v: 'tomorrow', label: 'Tomorrow' },
+    { v: 'yesterday', label: 'Yesterday' },
+    { v: 'in', label: 'Later: in a number of…' },
+    { v: 'ago', label: 'Earlier: a number of … ago' },
+    { v: 'next', label: 'The next weekday…' },
+    { v: 'last', label: 'The last weekday…' },
+    { v: 'custom', label: 'Something else (type it)' },
+  ];
+  const UNITS = [['minutes', 'minutes'], ['hours', 'hours'], ['days', 'days'], ['weeks', 'weeks'], ['months', 'months'], ['years', 'years']];
+  const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+  /** {fmt, when} from a date macro's inner text, or null. */
+  function parseDateMacro(inner) {
+    const m = String(inner).match(/^%d\((.*)\)$/s);
+    if (m) {
+      const i = m[1].indexOf('|');
+      return i < 0 ? { fmt: m[1].trim(), when: '' } : { fmt: m[1].slice(0, i).trim(), when: m[1].slice(i + 1).trim() };
+    }
+    if (/^%date$/i.test(inner)) return { fmt: 'M/D/YYYY', when: '' };
+    if (/^%time$/i.test(inner)) return { fmt: 'h:mm A', when: '' };
+    return null;
+  }
+
+  function describeDate(d) {
+    const sample = core.formatDate(core.shiftDate(new Date(), d.when), d.fmt || 'MMMM D, YYYY');
+    return d.when ? `${sample} (${d.when})` : sample;
+  }
+
+  /** Splits a "when" text into the picker's fields. */
+  function whenFields(when) {
+    const w = (when || '').trim().toLowerCase();
+    if (!w) return { kind: '' };
+    if (w === 'tomorrow' || w === '+1d' || w === '+1 day') return { kind: 'tomorrow' };
+    if (w === 'yesterday' || w === '-1d' || w === '-1 day') return { kind: 'yesterday' };
+    let m = w.match(/^(?:in\s+|\+\s*)?(\d+)\s*([a-z]+)$/i) || when.trim().match(/^\+\s*(\d+)\s*([A-Za-z]+)$/);
+    const unitName = (u) => ({ m: 'minutes', h: 'hours', d: 'days', w: 'weeks', M: 'months', y: 'years' }[u] ||
+      (UNITS.find(([k]) => k.startsWith(u.toLowerCase().replace(/s$/, ''))) || [])[0]);
+    if (m && !/ago/.test(w)) { const u = unitName(when.trim().match(/[A-Za-z]+$/)[0]); if (u) return { kind: 'in', n: +m[1], unit: u }; }
+    m = w.match(/^(?:-\s*)?(\d+)\s*([a-z]+)(?:\s+ago)?$/i);
+    if (m && (/ago$/.test(w) || /^-/.test(w))) { const u = unitName(when.trim().match(/([A-Za-z]+)(?:\s+ago)?$/)[1]); if (u) return { kind: 'ago', n: +m[1], unit: u }; }
+    m = w.match(/^(next|last)\s+(\w+)$/);
+    if (m) { const day = WEEKDAYS.find((x) => x.toLowerCase().startsWith(m[2].slice(0, 3))); if (day) return { kind: m[1], day }; }
+    return { kind: 'custom', text: when };
+  }
+
+  function whenText(f) {
+    switch (f.kind) {
+      case 'tomorrow': return 'tomorrow';
+      case 'yesterday': return 'yesterday';
+      case 'in': return `+${f.n} ${f.unit}`;
+      case 'ago': return `${f.n} ${f.unit} ago`;
+      case 'next': return `next ${f.day.toLowerCase()}`;
+      case 'last': return `last ${f.day.toLowerCase()}`;
+      case 'custom': return (f.text || '').trim();
+    }
+    return '';
+  }
+
+  /** The date & time picker. Resolves with a [[%d(...)]] macro, or null. */
+  function dateDialog(existing) {
+    return new Promise((resolve) => {
+      const init = existing || { fmt: 'dddd, MMMM D, YYYY', when: '' };
+      const presetIndex = DATE_PRESETS.findIndex((p) => p.fmt === init.fmt);
+      const f = whenFields(init.when);
+      const state = {
+        kind: f.kind || '', n: f.n || 1, unit: f.unit || 'days', day: f.day || 'Monday', text: f.text || '',
+        fmt: init.fmt, custom: presetIndex < 0,
+      };
+      const back = document.createElement('div');
+      back.className = 'dlg-backdrop';
+      back.innerHTML = `
+        <div class="dlg date-dlg" role="dialog" aria-modal="true">
+          <div class="dlg-body">
+            <div class="dlg-icon">${icon('calendar')}</div>
+            <div style="flex:1;min-width:0">
+              <h3>${existing ? 'Change date & time' : 'Add date & time'}</h3>
+              <p>Filled in with the real date or time each time the snippet expands.</p>
+
+              <div class="dd-section">Which day or time</div>
+              <div class="dd-when">
+                <select class="input" id="dd-kind">${WHEN.map((w) => `<option value="${w.v}">${esc(w.label)}</option>`).join('')}</select>
+                <input class="input tiny" type="number" min="1" max="999" id="dd-n">
+                <select class="input" id="dd-unit">${UNITS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+                <select class="input" id="dd-day">${WEEKDAYS.map((d) => `<option>${d}</option>`).join('')}</select>
+                <input class="input" id="dd-text" placeholder="e.g. +2 weeks, next friday, 3 days ago">
+              </div>
+
+              <div class="dd-section">How it looks</div>
+              <div class="dd-presets" id="dd-presets"></div>
+              <label class="dd-custom-toggle"><input type="radio" name="dd-style" id="dd-custom-on"> Build my own</label>
+              <div class="dd-builder" id="dd-builder">
+                <input class="input code" id="dd-fmt" spellcheck="false">
+                <div class="dd-pieces" id="dd-pieces"></div>
+                <div class="hint">Click pieces to add them. Type any other words, spaces or punctuation you want around them.</div>
+              </div>
+
+              <div class="dd-result"><span>It will show</span><b id="dd-preview"></b></div>
+            </div>
+          </div>
+          <div class="dlg-actions">
+            <button class="btn" data-a="cancel">Cancel</button>
+            <button class="btn primary" data-a="ok">${existing ? 'Update' : 'Add'}</button>
+          </div>
+        </div>`;
+      document.body.appendChild(back);
+      const q = (sel) => back.querySelector(sel);
+
+      const whenNow = () => whenText(state);
+      const baseDate = () => core.shiftDate(new Date(), whenNow());
+
+      const renderPresets = () => {
+        const d = baseDate();
+        let lastGroup = '';
+        q('#dd-presets').innerHTML = DATE_PRESETS.map((p, i) => {
+          const head = p.group !== lastGroup ? `<div class="dd-group">${esc(p.group)}</div>` : '';
+          lastGroup = p.group;
+          return `${head}<label class="dd-preset ${!state.custom && state.fmt === p.fmt ? 'on' : ''}">
+            <input type="radio" name="dd-style" value="${i}" ${!state.custom && state.fmt === p.fmt ? 'checked' : ''}>
+            <span>${esc(core.formatDate(d, p.fmt))}</span></label>`;
+        }).join('');
+        q('#dd-pieces').innerHTML = PIECES.map((p, i) => `<button class="chip" data-p="${i}" title="${esc(p.label)}">${esc(p.label)}: ${esc(core.formatDate(d, p.tok))}</button>`).join('');
+      };
+      const update = () => {
+        const k = state.kind;
+        q('#dd-n').hidden = !(k === 'in' || k === 'ago');
+        q('#dd-unit').hidden = !(k === 'in' || k === 'ago');
+        q('#dd-day').hidden = !(k === 'next' || k === 'last');
+        q('#dd-text').hidden = k !== 'custom';
+        q('#dd-builder').hidden = !state.custom;
+        q('#dd-custom-on').checked = state.custom;
+        renderPresets();
+        const shown = state.fmt.trim() ? core.formatDate(baseDate(), state.fmt) : '';
+        q('#dd-preview').textContent = shown || 'Pick a style';
+      };
+
+      q('#dd-kind').value = state.kind;
+      q('#dd-n').value = state.n;
+      q('#dd-unit').value = state.unit;
+      q('#dd-day').value = state.day;
+      q('#dd-text').value = state.text;
+      q('#dd-fmt').value = state.fmt;
+
+      q('#dd-kind').addEventListener('change', (e) => { state.kind = e.target.value; update(); });
+      q('#dd-n').addEventListener('input', (e) => { state.n = Math.max(1, parseInt(e.target.value, 10) || 1); update(); });
+      q('#dd-unit').addEventListener('change', (e) => { state.unit = e.target.value; update(); });
+      q('#dd-day').addEventListener('change', (e) => { state.day = e.target.value; update(); });
+      q('#dd-text').addEventListener('input', (e) => { state.text = e.target.value; update(); });
+      q('#dd-presets').addEventListener('change', (e) => {
+        const i = +e.target.value;
+        state.fmt = DATE_PRESETS[i].fmt;
+        state.custom = false;
+        q('#dd-fmt').value = state.fmt;
+        update();
+      });
+      q('#dd-custom-on').addEventListener('change', () => { state.custom = true; update(); q('#dd-fmt').focus(); });
+      q('#dd-fmt').addEventListener('input', (e) => { state.fmt = e.target.value; update(); });
+      q('#dd-pieces').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-p]');
+        if (!b) return;
+        const inp = q('#dd-fmt');
+        const tok = PIECES[+b.dataset.p].tok;
+        const st = inp.selectionStart ?? inp.value.length;
+        const before = inp.value.slice(0, st);
+        const add = (before && !/[\s,/\-.:(]$/.test(before) ? ' ' : '') + tok;
+        inp.setRangeText(add, st, inp.selectionEnd ?? st, 'end');
+        inp.focus();
+        state.fmt = inp.value;
+        update();
+      });
+
+      const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      const ok = () => {
+        if (!state.fmt.trim()) { toast('Pick how the date should look', 'error'); return; }
+        const when = whenNow();
+        // Words in the custom style that aren't date pieces stay as typed; protect "|" and ")".
+        const fmt = state.fmt.replace(/[|)]/g, '');
+        close(`[[%d(${fmt}${when ? '|' + when : ''})]]`);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(null); }
+        if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); ok(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      back.addEventListener('mousedown', (e) => { if (e.target === back) close(null); });
+      q('[data-a="cancel"]').addEventListener('click', () => close(null));
+      q('[data-a="ok"]').addEventListener('click', ok);
+      update();
+      setTimeout(() => q('[data-a="ok"]').focus(), 0);
+    });
   }
 
   /* ------------------------------------------------------------ settings */
@@ -664,11 +1277,6 @@
     // ProKeys and other formats: folders are arrays like [name, timestamp, ...children], snippets are {name, body}.
     const folders = [];
     const snippets = [];
-    const stripHtml = (h) => {
-      if (!/<[a-z][\s\S]*>/i.test(h)) return h;
-      const d = new DOMParser().parseFromString(h.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li)>/gi, '\n'), 'text/html');
-      return d.body.textContent.replace(/\n{3,}/g, '\n\n').trim();
-    };
     const walk = (node, folderId, depth) => {
       if (depth > 30 || node == null) return;
       if (Array.isArray(node)) {
@@ -685,7 +1293,11 @@
       }
       if (typeof node === 'object') {
         if (typeof node.name === 'string' && typeof node.body === 'string') {
-          snippets.push({ id: store.uid(), name: node.name.replace(/\s+/g, ''), body: stripHtml(node.body), folderId, updated: Date.now() });
+          const isHtml = /<[a-z][\s\S]*>/i.test(node.body);
+          const clean = isHtml ? rich.sanitize(node.body) : '';
+          const snip = { id: store.uid(), name: node.name.replace(/\s+/g, ''), body: isHtml ? rich.htmlToText(clean) : node.body, folderId, updated: Date.now() };
+          if (isHtml && rich.hasFormatting(clean)) snip.html = clean;
+          snippets.push(snip);
           return;
         }
         Object.values(node).forEach((c) => walk(c, folderId, depth + 1));
@@ -702,7 +1314,7 @@
     const sections = byFolder.map((f) => {
       const list = data.snippets.filter((s) => (s.folderId || null) === f.id).sort((a, b) => a.name.localeCompare(b.name));
       if (!list.length) return '';
-      return `<h2>${esc(f.name)}</h2><table>${list.map((s) => `<tr><td class="a">${esc(s.name)}</td><td>${esc(s.body)}</td></tr>`).join('')}</table>`;
+      return `<h2>${esc(f.name)}</h2><table>${list.map((s) => `<tr><td class="a">${esc(s.name)}</td><td>${s.html ? rich.sanitize(s.html) : esc(s.body)}</td></tr>`).join('')}</table>`;
     }).join('');
     const w = window.open('', '_blank');
     w.document.write(`<!doctype html><title>SnipHawk snippets</title><style>
@@ -746,6 +1358,11 @@
       <div class="card"><h2>${icon('keyboard')}Using snippets</h2>
         <p>Type an abbreviation (like <code>brb</code>) in any text box, then press <kbd class="hk">${esc(data.settings.hotkey)}</kbd>. You can also right-click a text box and choose <i>SnipHawk: insert a snippet</i>, or click the SnipHawk toolbar button.</p>
         <p>In the address bar, type <kbd>sh</kbd>, a space, then text with abbreviations. Press Enter to expand them and search (or open the address).</p></div>
+      <div class="card"><h2>${icon('edit')}Formatted text</h2>
+        <p>Switch a snippet to <b>Formatted text</b> to give it fonts, sizes, colors, bold, links, pictures, lists and alignment, like an email signature. Pasting from Outlook, Word or Gmail keeps the look, and <b>HTML</b> lets you edit the code directly.</p>
+        <p>In Gmail, Outlook on the web and other places that allow formatting, it goes in exactly as designed. In plain text boxes you get the words only.</p></div>
+      <div class="card"><h2>${icon('calendar')}Dates and times</h2>
+        <p>Click <b>Date &amp; time</b> in the editor and pick the day (today, tomorrow, in 3 days, next Friday…) and how it looks from examples. To change one later, click inside it in your text and choose <b>Edit</b>.</p></div>
       <div class="card"><h2>${icon('braces')}Placeholders</h2>
         <p>Write <code>%name%</code> (letters, numbers, - or _) anywhere in a snippet. After it expands, the first placeholder is selected so you can type over it. Press <kbd>Tab</kbd> to jump to the next one.</p></div>
       <div class="card"><h2>${icon('snippets')}Macros</h2><table>
@@ -754,7 +1371,7 @@
         ${row('[[%c]]', 'Where the cursor ends up after expanding')}
         ${row('[[=brb]] or [[%s(brb)]]', 'The text of another snippet')}
         ${row('[[%d(MMMM D, YYYY)]]', 'Today\'s date in any format (tokens below)')}
-        ${row('[[%d(MMM D|+3d)]]', 'A date or time relative to now: +/- with s, m, h, d, w, M (months), y. Combine them: <code>|+1w -2h</code>')}
+        ${row('[[%d(MMM D|in 3 days)]]', 'A date or time relative to now. After the <code>|</code> write words like <code>tomorrow</code>, <code>yesterday</code>, <code>in 3 days</code>, <code>2 weeks ago</code>, <code>+1 month</code>, <code>next week</code>, <code>next friday</code> or <code>last monday</code>. Short forms work too: <code>+3d -2h</code>')}
         ${row('[[%date]]  [[%time]]', 'Today\'s date and the time, in your computer\'s format')}
         ${row('[[%day]]  [[%month]]  [[%year]]', 'Weekday name, month name, year')}
         ${row('[[%version]]', 'Your browser and its version')}
@@ -773,7 +1390,7 @@
         ${row('mm  m  ss  s', 'Minutes and seconds')}
         ${row('A  a', 'PM  pm')}
         ${row('Z', 'Time zone offset, like -05:00')}
-        ${row('[text]', 'Words in brackets are kept as they are: [Week of] MMM D')}
+        ${row('[text]', 'Words are kept as typed (\u201cDue D\u201d gives \u201cDue 30\u201d). To keep a word that is made only of these letters, like \u201cA\u201d, put it in brackets: [A] MMM D')}
       </table></div>
       <div class="card"><h2>${icon('calc')}Math anywhere</h2>
         <p>Type <code>[[15% of 600]]</code> and press <kbd>=</kbd>, or type <code>[[ 15% of 600 =]]</code>. The brackets turn into the answer (90). Works with <code>+ - * / ^ ( )</code>, <code>%</code> and <code>of</code>.</p></div>

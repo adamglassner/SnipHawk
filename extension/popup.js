@@ -1,7 +1,7 @@
 /* SnipHawk toolbar popup. © Bytehawk Studio */
 (async function () {
   'use strict';
-  const { core, store, ui } = globalThis.SH;
+  const { core, store, ui, rich } = globalThis.SH;
   const { icon, esc, toast } = ui;
   const $ = (s) => document.querySelector(s);
 
@@ -31,7 +31,7 @@
     sel = Math.min(sel, Math.max(0, items.length - 1));
     $('#list').innerHTML = items.length ? items.map((s, i) => `
       <div class="item ${i === sel ? 'on' : ''}" data-i="${i}" title="Click to insert into the page">
-        <div class="txt"><div class="abbr">${esc(s.name)}</div><div class="prev">${esc(s.body.replace(/\s+/g, ' ').slice(0, 80))}</div></div>
+        <div class="txt"><div class="abbr">${esc(s.name)}</div><div class="prev">${esc(core.humanize(s.body, core.makeLookup(data.snippets, data.settings.caseSensitive)).slice(0, 80))}</div></div>
         <div class="acts">
           <button class="btn sm icon" data-act="copy" title="Copy">${icon('copy')}</button>
           <button class="btn sm icon" data-act="edit" title="Edit">${icon('edit')}</button>
@@ -73,6 +73,20 @@
 
   async function copy(s) {
     const out = await expand(s);
+    if (s.html && window.ClipboardItem) {
+      const h = await core.expandBody(s.html, {
+        getSnippet: core.makeLookup(data.snippets, data.settings.caseSensitive),
+        getClipboard: () => navigator.clipboard.readText().catch(() => ''),
+        url: tab.url, title: tab.title, html: true,
+      });
+      const html = rich.sanitize(h.text).split(core.CARET_MARK).join('');
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([out.text], { type: 'text/plain' }),
+      })]);
+      toast('Copied “' + s.name + '” with formatting');
+      return;
+    }
     await navigator.clipboard.writeText(out.text);
     toast('Copied “' + s.name + '”');
   }

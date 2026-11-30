@@ -11,10 +11,11 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | | |
 |---|---|
 | **Snippets** | Abbreviations that expand into any text, organized in folders. Expand with **Shift+Space** (or Ctrl+Space, Alt+Space, Ctrl+Shift+Space or Tab). Case-insensitive by default. |
+| **Formatted text** | Snippets can have fonts, sizes, colors, bold/italic/underline, highlights, links, pictures, lists, alignment and lines, which is great for email signatures. Paste from Outlook, Word or Gmail to keep the look, or edit the HTML directly. In Gmail, Outlook on the web and other rich editors it goes in exactly as designed; plain text boxes get the words. Copy from the popup keeps the formatting too. |
 | **Placeholders** | Write `%name%` in a snippet. After it expands the placeholder is selected; type over it, then press **Tab** for the next one. |
 | **Cursor position** | `[[%c]]` sets where the cursor lands after expanding. |
 | **Clipboard** | `[[%p]]` puts in whatever you last copied. |
-| **Dates and times** | `[[%d(dddd, MMMM Do, YYYY)]]` in any format, and relative ones like `[[%d(MMM D\|+1w -2h)]]`. Also `[[%date]]`, `[[%time]]`, `[[%day]]`, `[[%month]]`, `[[%year]]`. |
+| **Dates and times** | Pick them in a **Date & time** picker: choose the day in plain words (now, tomorrow, in 3 days, 2 weeks ago, next Friday…) and the look from live examples ("Monday, November 30, 2026", "11/30/2026", "10:40 AM"…) or build your own. Click a date in a snippet to edit it. Written by hand it's `[[%d(dddd, MMMM Do, YYYY)]]` or `[[%d(MMM D\|next friday)]]`. Also `[[%date]]`, `[[%time]]`, `[[%day]]`, `[[%month]]`, `[[%year]]`. |
 | **Embedded snippets** | `[[=brb]]` or `[[%s(brb)]]` puts one snippet inside another. |
 | **Page info** | `[[%url]]`, `[[%title]]`, `[[%domain]]`, and URL parts with `[[%u(host)]]`, `[[%u(path)]]`, `[[%u(q)]]`, `[[%u(param:id)]]` and more. `[[%version]]` gives your browser version. |
 | **Math anywhere** | Type `[[15% of 600]]` then `=`, or `[[ 15% of 600 =]]`, and it becomes `90`. Supports `+ - * / ^ ( ) %` and `of`. |
@@ -25,7 +26,8 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **Toolbar popup** | Search snippets, insert or copy them, and switch SnipHawk on or off for the current site. |
 | **Blocked sites** | Turn SnipHawk off on chosen sites (`example.com`, `*.example.com` or `example.com/some/page`). |
 | **Storage** | On this computer, or synced with your Chrome, Edge or Firefox sign-in. Switch any time. |
-| **Backup & restore** | Back up to a `.json` file, restore (add to yours or replace), print your snippets, and go back to any of your last 20 versions. Imports **ProKeys** backups too. |
+| **Saving** | Changes save by themselves; the **Save** button (or Ctrl+S) saves right away and shows when it last saved. |
+| **Backup & restore** | Back up to a `.json` file, restore (add to yours or replace), print your snippets, and go back to any of your last 20 versions. Imports **ProKeys** backups too, formatting included. |
 | **Themes** | System, Light and Dark, in Bytehawk's Hawkline sidebar design. |
 
 SnipHawk works in normal text boxes, text areas and rich editors (Gmail, Outlook on the web, most chat and comment boxes). Password, email and number boxes don't allow it, and editors that draw their own text (like Google Docs pages) ignore it.
