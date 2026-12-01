@@ -335,6 +335,8 @@
     { icon: 'link', label: 'Page URL', insert: '[[%u]]', tip: 'The address of the page you\'re on' },
     { icon: 'snippets', label: 'Embed snippet', insert: null, tip: 'Insert another snippet inside this one' },
     { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when the snippet expands' },
+    { icon: 'search', label: 'Form field', insert: 'field', tip: 'Fills in a value from the form you are on, like Caller or Number in ServiceNow' },
+    { icon: 'keyboard', label: 'Next field', insert: '[[%tab]]', tip: 'Jumps to the next text box and keeps typing there (fill several fields at once)' },
   ];
 
   const FONTS = ['Arial', 'Calibri', 'Cambria', 'Candara', 'Century Gothic', 'Comic Sans MS', 'Consolas', 'Courier New',
@@ -782,6 +784,27 @@
   }
 
   async function useTool(tool, target) {
+    if (tool.insert === 'field') {
+      const label = await dialog({
+        title: 'Fill in from the form', icon: 'search', okText: 'Next',
+        message: 'Type the field\'s name exactly as it shows on screen. In ServiceNow, for example: Caller, Number, Short description, Assignment group, Category.',
+        input: { label: 'Field name', placeholder: 'Caller', validate: (v) => !v ? 'Type the field name.' : (/[|()\[\]]/.test(v) ? 'Leave out | ( ) [ and ].' : null) },
+      });
+      if (!label) return;
+      const part = await dialog({
+        title: `Which part of “${label}”?`, icon: 'search',
+        message: 'For names, the first word is usually the first name.',
+        buttons: [
+          { text: 'Cancel', value: null },
+          { text: 'Last word', value: 'last' },
+          { text: 'First word', value: 'first' },
+          { text: 'All of it', value: 'all', primary: true },
+        ],
+      });
+      if (!part) return;
+      target.insert(`[[%field(${label}${part === 'all' ? '' : '|' + part})]]`);
+      return;
+    }
     if (tool.insert === 'date') {
       const m = target.currentMacro();
       if (m && parseDateMacro(m.inner)) return editDate(m, target);
@@ -816,7 +839,7 @@
 
   async function copySnippet(s) {
     const ctx = previewCtx(true);
-    const text = (await core.expandBody(s.body, ctx)).text;
+    const text = (await core.expandBody(s.body, ctx)).text.split(core.TAB_MARK).join('\t');
     try {
       if (s.html && window.ClipboardItem) {
         const html = rich.sanitize((await core.expandBody(s.html, { ...ctx, html: true })).text).split(core.CARET_MARK).join('');
@@ -837,6 +860,7 @@
     return {
       getSnippet: core.makeLookup(data.snippets, data.settings.caseSensitive),
       getClipboard: realClipboard ? () => navigator.clipboard.readText().catch(() => '') : async () => '\u0001clipboard\u0001',
+      fieldPreview: (label, mods) => '\u0001field:' + label + (mods.length ? ', ' + mods.join(', ') + ' word' : '') + '\u0001',
       url: 'https://example.com/page?id=42',
       title: 'Example page',
     };
@@ -853,6 +877,8 @@
         .replace(/(^|>)([^<]+)/g, (m0, a, txt) => a + txt
           .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
           .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
+        .replace(/\u0001field:([^\u0001]*)\u0001/g, '<mark title="Filled in from the form">($1)</mark>')
+        .split(core.TAB_MARK).join('<mark title="Continues in the next text box">→ next field</mark>')
           .split(core.CARET_MARK).join('<mark title="Cursor">|</mark>'));
     } else {
       const out = await core.expandBody(s.body, previewCtx(false));
@@ -862,6 +888,8 @@
       html = esc(text)
         .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
         .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
+        .replace(/\u0001field:([^\u0001]*)\u0001/g, '<mark title="Filled in from the form">($1)</mark>')
+        .split(core.TAB_MARK).join('<mark title="Continues in the next text box">→ next field</mark>')
         .replace('\u0002', '<mark title="Cursor">|</mark>');
     }
     $('#ed-preview').innerHTML = html || '<span style="color:var(--text-3)">Nothing yet.</span>';
@@ -1097,6 +1125,11 @@
 
   function bindSettings() {
     $('#set-hotkey').addEventListener('change', (e) => { data.settings.hotkey = e.target.value; flush(); renderSide(); });
+    $('#set-picker').addEventListener('change', (e) => {
+      if (e.target.value && e.target.value === data.settings.hotkey) toast('That is also your expansion hotkey: the picker opens when there is no abbreviation before the cursor.');
+      data.settings.pickerHotkey = e.target.value;
+      flush();
+    });
     $('#set-case').addEventListener('change', (e) => { data.settings.caseSensitive = e.target.checked; flush(); });
     $('#set-math').addEventListener('change', (e) => { data.settings.math = e.target.checked; flush(); });
     $('#set-tab').addEventListener('change', (e) => { data.settings.tabSpaces = e.target.checked; flush(); });
@@ -1166,6 +1199,7 @@
   async function renderSettings() {
     const st = data.settings;
     $('#set-hotkey').value = st.hotkey;
+    $('#set-picker').value = st.pickerHotkey || '';
     $('#set-case').checked = st.caseSensitive;
     $('#set-math').checked = st.math;
     $('#set-tab').checked = st.tabSpaces;
@@ -1363,12 +1397,49 @@
 
   /* ---------------------------------------------------------------- help */
 
+  /** A folder of ready-made ServiceNow snippets to start from. */
+  async function addServiceNowStarter() {
+    let folder = data.folders.find((f) => f.name === 'ServiceNow');
+    if (!folder) { folder = { id: 'f_' + store.uid(), name: 'ServiceNow' }; data.folders.push(folder); }
+    const starter = [
+      ['snack', 'Hi [[%field(Caller|first)]],\n\nThank you for contacting the Service Desk. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n%your-name%'],
+      ['snres', 'Hi [[%field(Caller|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n%your-name%'],
+      ['snfu', 'Hi [[%field(Caller|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
+      ['sncall', '[[%d(M/D/YYYY h:mm A)]] – Spoke with [[%field(Caller)]]: %summary%'],
+      ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
+      ['snpw', 'Password reset[[%tab]][[%field(Caller)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
+      ['sn3', 'Hi [[%field(Caller|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 days, on [[%d(dddd, MMMM D|+3 days)]]. Reply any time before then if you still need help.\n\nThanks,\n%your-name%'],
+    ];
+    let added = 0;
+    for (const [name, body] of starter) {
+      if (data.snippets.some((x) => x.name.toLowerCase() === name)) continue;
+      data.snippets.push({ id: store.uid(), name, body, folderId: folder.id, updated: Date.now() });
+      added++;
+    }
+    await flush('Before adding ServiceNow starter snippets');
+    folderFilter = folder.id;
+    selectedId = (data.snippets.find((x) => x.folderId === folder.id) || {}).id || null;
+    renderAll();
+    showView('snippets');
+    toast(added ? `Added ${added} ServiceNow snippets` : 'You already have them');
+  }
+
   function renderHelp() {
     const row = (a, b) => `<tr><td><code>${esc(a)}</code></td><td>${b}</td></tr>`;
     $('#help').innerHTML = `
       <div class="card"><h2>${icon('keyboard')}Using snippets</h2>
         <p>Type an abbreviation (like <code>brb</code>) in any text box, then press <kbd class="hk">${esc(data.settings.hotkey)}</kbd>. You can also right-click a text box and choose <i>SnipHawk: insert a snippet</i>, or click the SnipHawk toolbar button.</p>
         <p>In the address bar, type <kbd>sh</kbd>, a space, then text with abbreviations. Press Enter to expand them and search (or open the address).</p></div>
+      <div class="card"><h2>${icon('layers')}ServiceNow and other work tools</h2>
+        <p>SnipHawk works right in the page, the same as your typing, so it needs no app, connection or permission from your company's ServiceNow. It works in classic forms, Service Operations Workspace and other workspaces, work notes and comments, and the email and knowledge editors.</p>
+        <table>
+          ${row('[[%field(Caller)]]', 'Fills in a field from the record on screen, by its name as you see it: Caller, Number, Short description, Assignment group, Category… Use the <b>Form field</b> button.')}
+          ${row('[[%field(Caller|first)]]', 'Just part of it: <code>first</code> or <code>last</code> word (first or last name), <code>upper</code>, <code>lower</code> or <code>title</code> case')}
+          ${row('[[%tab]]', 'Jumps to the next text box and keeps typing there, to fill several fields at once (for example Short description, then Description). Use the <b>Next field</b> button.')}
+          ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
+        </table>
+        <p style="margin-top:12px">Work notes and comments are plain text, so formatted snippets go in as words there. Email and knowledge articles keep the formatting.</p>
+        <button class="btn" id="sn-starter">${icon('plus')}Add ServiceNow starter snippets</button></div>
       <div class="card"><h2>${icon('edit')}Formatted text</h2>
         <p>Switch a snippet to <b>Formatted text</b> to give it fonts, sizes, colors, bold, links, pictures, lists and alignment, like an email signature. Pasting from Outlook, Word or Gmail keeps the look, and <b>HTML</b> lets you edit the code directly.</p>
         <p>In Gmail, Outlook on the web and other places that allow formatting, it goes in exactly as designed. In plain text boxes you get the words only.</p></div>
@@ -1407,6 +1478,7 @@
         <p>Type <code>[[15% of 600]]</code> and press <kbd>=</kbd>, or type <code>[[ 15% of 600 =]]</code>. The brackets turn into the answer (90). Works with <code>+ - * / ^ ( )</code>, <code>%</code> and <code>of</code>.</p></div>
       <div class="card"><h2>${icon('alert')}Where SnipHawk can't type</h2>
         <p>Password, email and number boxes don't allow it, and some editors that draw their own text (like Google Docs pages) ignore it. Code editors on sites like GitHub keep their own bracket handling, so auto-close pairs are skipped there.</p></div>`;
+    $('#sn-starter').addEventListener('click', addServiceNowStarter);
   }
 
   boot();

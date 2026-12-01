@@ -23,6 +23,7 @@
   const DEFAULT_SETTINGS = {
     enabled: true,
     hotkey: 'Shift+Space',
+    pickerHotkey: 'Ctrl+Shift+Space',
     caseSensitive: false,
     math: true,
     autoPairs: true,

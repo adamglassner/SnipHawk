@@ -73,6 +73,7 @@
 
   async function copy(s) {
     const out = await expand(s);
+    out.text = out.text.split(core.TAB_MARK).join('\t');
     if (s.html && window.ClipboardItem) {
       const h = await core.expandBody(s.html, {
         getSnippet: core.makeLookup(data.snippets, data.settings.caseSensitive),

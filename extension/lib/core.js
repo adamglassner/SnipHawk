@@ -259,6 +259,23 @@
   const CURSOR = '\u0000SH_CURSOR\u0000';
   /** In formatted (HTML) expansions the cursor spot is marked with this text, found and removed after inserting. */
   const CARET_MARK = '\u2063\u2063SHCARET\u2063\u2063';
+  /** [[%tab]]: where the text continues in the next text box. */
+  const TAB_MARK = '\u2063\u2063SHTAB\u2063\u2063';
+
+  /** Changes a form field's text for [[%field(Label|first)]]: first, last (word), upper, lower, title. */
+  function applyMods(value, mods) {
+    let v = String(value == null ? '' : value).trim();
+    for (const m of mods) {
+      switch (m) {
+        case 'first': v = v.split(/\s+/)[0] || ''; break;
+        case 'last': { const w = v.split(/\s+/); v = w[w.length - 1] || ''; break; }
+        case 'upper': v = v.toUpperCase(); break;
+        case 'lower': v = v.toLowerCase(); break;
+        case 'title': v = v.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (a, b, c) => b + c.toUpperCase()); break;
+      }
+    }
+    return v;
+  }
 
   const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'", '#160': ' ' };
@@ -304,6 +321,17 @@
     async function macroValue(inner) {
       if (/^%p$/i.test(inner)) return { text: await getClip() };
       if (/^%c$/i.test(inner)) return { html: depth === 0 ? (html ? CARET_MARK : CURSOR) : '', text: '' };
+      if (/^%tab$/i.test(inner)) return { html: html ? '' : TAB_MARK, text: '' };
+      const fld = inner.match(/^%field\((.*)\)$/is);
+      if (fld) {
+        const parts = fld[1].split('|').map((x) => x.trim());
+        const label = parts.shift();
+        const mods = parts.map((x) => x.toLowerCase());
+        let value = '';
+        if (ctx.getField) { try { value = await ctx.getField(label); } catch (e) { value = ''; } }
+        else if (ctx.fieldPreview) return { html: ctx.fieldPreview(label, mods), text: '' };
+        return { text: applyMods(value, mods) };
+      }
       const embed = inner.match(/^=(.+)$/s) || inner.match(/^%s\((.+)\)$/is);
       if (embed) {
         const name = embed[1].trim();
@@ -386,6 +414,9 @@
       const e = t.match(/^=(.+)$/s) || t.match(/^%s\((.+)\)$/is);
       if (e) { const sn = getSnippet && getSnippet(e[1].trim()); return sn && depth < 5 ? humanize(sn.body, getSnippet, depth + 1) : raw; }
       if (/^%u(\(|$)|^%url$/i.test(t)) return '(page address)';
+      const fl = t.match(/^%field\(([^|)]*)/i);
+      if (fl) return '(' + fl[1].trim() + ')';
+      if (/^%tab$/i.test(t)) return ' → ';
       return raw;
     }).replace(/\s+/g, ' ').trim();
   }
@@ -441,6 +472,6 @@
   SH.core = {
     formatDate, shiftDate, evaluateMath, formatNumber, expandBody,
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
-    browserVersion, MONTHS, DAYS, CARET_MARK, humanize,
+    browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

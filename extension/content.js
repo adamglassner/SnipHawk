@@ -72,6 +72,24 @@
 
   const isField = (el) => el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
 
+  /**
+   * The selection that holds the caret in `el`. Inside shadow DOM (ServiceNow Workspace and other
+   * web-component apps) Chrome only reports it through the shadow root.
+   */
+  function getSel(el) {
+    const root = el.getRootNode ? el.getRootNode() : null;
+    if (root && root !== el.ownerDocument && typeof root.getSelection === 'function') {
+      const s = root.getSelection();
+      if (s) return s;
+    }
+    return el.ownerDocument.getSelection();
+  }
+
+  /** Tells the page's own scripts (form validation, "unsaved changes", frameworks) the field changed. */
+  function notifyChanged(el) {
+    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) { /* ignore */ }
+  }
+
   /** Code editors handle their own brackets and tabs. */
   function inCodeEditor(el) {
     return !!(el.closest && el.closest('.monaco-editor, .CodeMirror, .cm-editor, .ace_editor, [data-sniphawk-off]'));
@@ -85,7 +103,7 @@
       if (s == null) return null;
       return { before: el.value.slice(0, s), after: el.value.slice(e), selected: el.value.slice(s, e), collapsed: s === e };
     }
-    const sel = el.ownerDocument.getSelection();
+    const sel = getSel(el);
     if (!sel || !sel.rangeCount) return null;
     const r = sel.getRangeAt(0);
     const node = r.startContainer;
@@ -103,7 +121,7 @@
       el.setSelectionRange(s - back, el.selectionEnd + fwd);
       return;
     }
-    const sel = el.ownerDocument.getSelection();
+    const sel = getSel(el);
     const r = sel.getRangeAt(0);
     const node = r.startContainer;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -134,7 +152,7 @@
     let ok = false;
     try { ok = el.ownerDocument.execCommand('insertText', false, text); } catch (err) { ok = false; }
     if (!ok) {
-      const sel = el.ownerDocument.getSelection();
+      const sel = getSel(el);
       const r = sel.getRangeAt(0);
       r.deleteContents();
       const lines = text.split('\n');
@@ -162,7 +180,7 @@
       el.setSelectionRange(p, p);
       return;
     }
-    const sel = el.ownerDocument.getSelection();
+    const sel = getSel(el);
     const dir = delta < 0 ? 'backward' : 'forward';
     for (let i = 0; i < Math.abs(delta); i++) sel.modify('move', dir, 'character');
   }
@@ -193,7 +211,7 @@
           const r = doc.createRange();
           r.setStart(node, i);
           r.setEnd(node, i + name.length);
-          const sel = doc.getSelection();
+          const sel = getSel(el);
           sel.removeAllRanges();
           sel.addRange(r);
           return true;
@@ -216,10 +234,11 @@
     });
   }
 
-  function expandCtx() {
+  function expandCtx(el) {
     return {
       getSnippet: (name) => lookup(name),
       getClipboard,
+      getField: (label) => findFieldValue(label, el),
       url: topUrl(),
       title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })(),
     };
@@ -230,25 +249,41 @@
     const formatted = !!snippet.html && !isField(el);
     if (formatted) return insertFormatted(el, snippet, replaceLength);
 
-    const { text, caret } = await core.expandBody(snippet.body, expandCtx());
+    const { text, caret } = await core.expandBody(snippet.body, expandCtx(el));
     el.focus();
     if (replaceLength) selectAround(el, replaceLength);
-    const startIndex = isField(el) ? el.selectionStart : 0;
-    insertText(el, text);
 
-    const names = core.placeholderNames(text);
+    // [[%tab]] splits the text over several boxes: fill one, move to the next text box, go on.
+    const parts = text.split(core.TAB_MARK);
+    for (let i = 0; i < parts.length - 1; i++) {
+      insertText(el, parts[i]);
+      if (isField(el)) notifyChanged(el);
+      const next = nextEditable(el);
+      if (!next) { parts[i + 1] = parts.slice(i + 1).join('\t'); parts.length = i + 2; insertText(el, '\t'); break; }
+      el = next;
+      el.focus();
+      if (isField(el)) { const end = el.value.length; el.setSelectionRange(end, end); }
+      else { const sel = getSel(el); const r = el.ownerDocument.createRange(); r.selectNodeContents(el); r.collapse(false); sel.removeAllRanges(); sel.addRange(r); }
+    }
+    const last = parts[parts.length - 1];
+    const startIndex = isField(el) ? el.selectionStart : 0;
+    insertText(el, last);
+    if (isField(el)) notifyChanged(el);
+
+    const names = core.placeholderNames(last);
+    const caretInLast = parts.length === 1 ? caret : -1;
     if (names.length) {
       session = { el, names, from: startIndex };
       selectNextPlaceholder(el);
     } else {
       session = null;
-      if (caret >= 0) moveCaret(el, caret - text.length);
+      if (caretInLast >= 0) moveCaret(el, caretInLast - last.length);
     }
   }
 
   /** Formatted snippets keep their fonts, colors and layout in rich editors (Gmail, Outlook, etc.). */
   async function insertFormatted(el, snippet, replaceLength) {
-    const ctx = { ...expandCtx(), html: true };
+    const ctx = { ...expandCtx(el), html: true };
     const out = await core.expandBody(snippet.html, ctx);
     const html = rich.sanitize(out.text);
     el.focus();
@@ -257,7 +292,7 @@
     let ok = false;
     try { ok = doc.execCommand('insertHTML', false, html); } catch (e) { ok = false; }
     if (!ok) {
-      const sel = doc.getSelection();
+      const sel = getSel(el);
       const r = sel.getRangeAt(0);
       r.deleteContents();
       const frag = r.createContextualFragment(html);
@@ -295,7 +330,7 @@
       const r = doc.createRange();
       r.setStart(node, i);
       r.setEnd(node, i + core.CARET_MARK.length);
-      const sel = doc.getSelection();
+      const sel = getSel(el);
       sel.removeAllRanges();
       sel.addRange(r);
       let ok = false;
@@ -306,8 +341,8 @@
     }
   }
 
-  function hotkeyMatches(e) {
-    const hk = settings.hotkey || 'Shift+Space';
+  function hotkeyMatches(e, hk = settings.hotkey || 'Shift+Space') {
+    if (!hk) return false;
     const parts = hk.split('+');
     const key = parts.pop();
     const want = new Set(parts);
@@ -338,6 +373,318 @@
     return true;
   }
 
+  /* ------------------------------------------------- reading the page (no API) */
+
+  /**
+   * Visits every element in a document, going into open shadow roots (Workspace-style web
+   * components) and same-origin frames (ServiceNow's classic form frame, editor frames).
+   */
+  function walkDeep(rootNode, visit, depth = 0) {
+    if (!rootNode || depth > 12) return false;
+    const doc = rootNode.ownerDocument || rootNode;
+    const walker = doc.createTreeWalker(rootNode, NodeFilter.SHOW_ELEMENT);
+    let node = walker.currentNode;
+    while (node) {
+      if (node.nodeType === 1) {
+        if (visit(node) === true) return true;
+        if (node.shadowRoot && walkDeep(node.shadowRoot, visit, depth + 1)) return true;
+        if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') {
+          let inner = null;
+          try { inner = node.contentDocument; } catch (e) { inner = null; }
+          if (inner && inner.documentElement && walkDeep(inner.documentElement, visit, depth + 1)) return true;
+        }
+      }
+      node = walker.nextNode();
+    }
+    return false;
+  }
+
+  /** The top-most document this frame can reach (whole ServiceNow page from inside its frames). */
+  function topDocument() {
+    let w = window;
+    try {
+      while (w.parent && w.parent !== w && w.parent.document) w = w.parent;
+    } catch (e) { /* different origin above: stop here */ }
+    try { return w.document; } catch (e) { return document; }
+  }
+
+  const normLabel = (t) => String(t || '')
+    .replace(/mandatory\s*-\s*must be populated before submit/ig, '')
+    .replace(/field value has changed since last update/ig, '')
+    .replace(/[*:]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+  function controlValue(c) {
+    if (!c) return null;
+    if (c.tagName === 'SELECT') {
+      const o = c.options[c.selectedIndex];
+      return o ? o.text : '';
+    }
+    if (c.tagName === 'INPUT' || c.tagName === 'TEXTAREA') {
+      const type = (c.getAttribute('type') || '').toLowerCase();
+      if (type === 'hidden' || type === 'password') return null;
+      return c.value;
+    }
+    if (typeof c.value === 'string' && c.tagName.includes('-')) return c.value; // web component
+    if (c.shadowRoot) {
+      const inner = c.shadowRoot.querySelector('input:not([type=hidden]), textarea, select, [contenteditable="true"]');
+      if (inner) return controlValue(inner);
+    }
+    if (c.isContentEditable) return c.innerText;
+    const t = (c.innerText || c.textContent || '').trim();
+    return t || null;
+  }
+
+  const visible = (el) => !!(el && el.getClientRects && el.getClientRects().length);
+
+  /**
+   * Where to look for fields, nearest first: the component or form you're typing in, then the
+   * ones around it, then the page and frames above. Workspace keeps several records open at once,
+   * so the nearest visible match wins.
+   */
+  function scopesFrom(el) {
+    const scopes = [];
+    let node = el;
+    for (let i = 0; node && i < 20; i++) {
+      const root = node.getRootNode();
+      scopes.push(root.nodeType === 9 ? root.documentElement : root);
+      if (root.host) { node = root.host; continue; }
+      let frame = null;
+      try { frame = root.defaultView && root.defaultView.frameElement; } catch (e) { frame = null; }
+      node = frame;
+    }
+    return scopes;
+  }
+
+  /** Finds a form field by the label people see ("Caller", "Number", "Short description"). */
+  function findFieldValue(label, fromEl) {
+    const want = normLabel(label);
+    if (!want) return '';
+    const matchScore = (text) => {
+      const t = normLabel(text);
+      if (!t) return 0;
+      if (t === want) return 3;
+      if (t.startsWith(want + ' ') || t.endsWith(' ' + want)) return 2;
+      return 0;
+    };
+    const search = (scope) => {
+      let best = null;
+      const consider = (score, target, getValue) => {
+        if (!visible(target)) score -= 10; // hidden tabs and old records count only as a last resort
+        if (best && best.score >= score) return;
+        const v = getValue();
+        if (v != null && String(v).trim() !== '') best = { score, value: String(v) };
+      };
+      walkDeep(scope, (el) => {
+        if (el === fromEl) return;
+        if (el.tagName === 'LABEL') {
+          const sc = matchScore(el.textContent);
+          if (!sc) return;
+          const root = el.getRootNode();
+          let c = el.control || null;
+          if (!c && el.htmlFor && root.getElementById) c = root.getElementById(el.htmlFor);
+          if (!c) c = el.querySelector('input, textarea, select');
+          // ServiceNow read-only fields: sys_readonly.<table>.<field>
+          if ((!c || controlValue(c) == null) && el.htmlFor && root.getElementById) {
+            const ro = root.getElementById('sys_readonly.' + el.htmlFor.replace(/^sys_display\./, ''));
+            if (ro) c = ro;
+          }
+          if (!c || c === fromEl) return;
+          consider(sc + 0.5, visible(c) ? c : el, () => controlValue(c));
+          return;
+        }
+        for (const attr of ['label', 'aria-label', 'data-label', 'title', 'placeholder']) {
+          const a = el.getAttribute(attr);
+          if (!a) continue;
+          const sc = matchScore(a);
+          if (!sc) continue;
+          if (el.contains(fromEl) || (el.shadowRoot && el.shadowRoot.contains(fromEl))) break;
+          consider(sc, el, () => controlValue(el));
+          break;
+        }
+        const lb = el.getAttribute('aria-labelledby');
+        if (lb && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+          const root = el.getRootNode();
+          const text = lb.split(/\s+/).map((id) => (root.getElementById && root.getElementById(id) || {}).textContent || '').join(' ');
+          const sc = matchScore(text);
+          if (sc) consider(sc, el, () => controlValue(el));
+        }
+      });
+      return best;
+    };
+    let fallback = null;
+    for (const scope of scopesFrom(fromEl)) {
+      const hit = search(scope);
+      if (hit && hit.score > 0) return hit.value;     // visible match, nearest scope
+      if (hit && !fallback) fallback = hit;
+    }
+    return fallback ? fallback.value : '';
+  }
+
+  /** The next text box after `el` in page order (for [[%tab]]), skipping hidden and read-only ones. */
+  function nextEditable(el) {
+    const all = [];
+    const doc = el.ownerDocument;
+    walkDeep(doc.documentElement, (node) => {
+      const ed = editableOf(node);
+      if (ed !== node) return;
+      if (ed.tagName === 'INPUT' && (ed.type === 'hidden')) return;
+      const rects = ed.getClientRects();
+      if (!rects.length) return;
+      const cs = ed.ownerDocument.defaultView.getComputedStyle(ed);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return;
+      all.push(ed);
+    });
+    const i = all.indexOf(el);
+    return i >= 0 ? all[i + 1] || null : null;
+  }
+
+  /* ------------------------------------------------------ editor frames */
+
+  /*
+   * Rich-text editors (ServiceNow's email and knowledge editors use TinyMCE) often live in frames
+   * the page writes itself, which browsers don't give extensions. SnipHawk listens in those frames
+   * from the page around them.
+   */
+  function adoptFrames() {
+    walkDeep(document.documentElement, (node) => {
+      if (node.tagName !== 'IFRAME' && node.tagName !== 'FRAME') return;
+      let w = null;
+      let d = null;
+      try { w = node.contentWindow; d = node.contentDocument; } catch (e) { return; }
+      if (!w || !d || !d.documentElement) return;
+      if (d.documentElement.hasAttribute('data-sniphawk')) return; // has its own SnipHawk
+      // Adding the same listener twice is ignored, so this is safe to repeat.
+      w.addEventListener('keydown', onKeyDown, true);
+      w.addEventListener('mousedown', onMouseDown, true);
+    });
+  }
+
+  /* -------------------------------------------------------------- picker */
+
+  let picker = null;
+
+  /** Ctrl+Shift+Space: a searchable list of snippets right where you're typing. */
+  function openPicker(el) {
+    closePicker();
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    // Remember where to put the snippet.
+    let saved;
+    if (isField(el)) saved = { start: el.selectionStart, end: el.selectionEnd };
+    else { const sel = getSel(el); saved = sel.rangeCount ? { range: sel.getRangeAt(0).cloneRange() } : {}; }
+
+    // Place it under the caret (or the box).
+    let rect = el.getBoundingClientRect();
+    if (!isField(el) && saved.range) {
+      const rr = saved.range.getClientRects();
+      if (rr.length) rect = rr[rr.length - 1];
+    }
+    const host = doc.createElement('sniphawk-picker');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const dark = win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches && settings.theme !== 'light' || settings.theme === 'dark';
+    root.innerHTML = `
+      <style>
+        :host { all: initial; }
+        .box { position: fixed; width: 380px; max-height: 360px; display: flex; flex-direction: column; overflow: hidden;
+          font: 13.5px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; border-radius: 12px;
+          background: ${dark ? '#161c28' : '#ffffff'}; color: ${dark ? '#e8ecf4' : '#141a26'};
+          border: 1px solid ${dark ? '#313d55' : '#d6dce8'}; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+        .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid ${dark ? '#263044' : '#e6eaf2'}; }
+        .logo { width: 18px; height: 18px; border-radius: 5px; background: #f59e0b; flex: none; }
+        input { flex: 1; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; }
+        .list { overflow: auto; padding: 6px; }
+        .it { padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+        .it.on { background: ${dark ? 'rgba(245,158,11,.16)' : 'rgba(217,119,6,.12)'}; }
+        .ab { font: 600 12.5px ui-monospace, Consolas, monospace; color: ${dark ? '#fbbf24' : '#b45309'}; }
+        .tag { font: 600 10px system-ui, sans-serif; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: ${dark ? 'rgba(245,158,11,.16)' : 'rgba(217,119,6,.12)'}; }
+        .pv { font-size: 12.5px; color: ${dark ? '#a9b3c6' : '#4d5870'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .empty { padding: 18px; text-align: center; color: ${dark ? '#707c93' : '#8590a6'}; }
+        .foot { padding: 6px 12px; font-size: 11.5px; color: ${dark ? '#707c93' : '#8590a6'}; border-top: 1px solid ${dark ? '#263044' : '#e6eaf2'}; }
+      </style>
+      <div class="box" role="dialog" aria-label="SnipHawk snippets">
+        <div class="top"><span class="logo"></span><input placeholder="Search snippets" aria-label="Search snippets"></div>
+        <div class="list" role="listbox"></div>
+        <div class="foot">↑↓ choose · Enter insert · Esc close</div>
+      </div>`;
+    (doc.body || doc.documentElement).appendChild(host);
+    const box = root.querySelector('.box');
+    const vw = win.innerWidth;
+    const vh = win.innerHeight;
+    let left = Math.max(8, Math.min(rect.left, vw - 392));
+    let top = rect.bottom + 6;
+    if (top + 360 > vh && rect.top > 370) top = rect.top - 366;
+    box.style.left = left + 'px';
+    box.style.top = Math.max(8, top) + 'px';
+
+    const input = root.querySelector('input');
+    const list = root.querySelector('.list');
+    let items = [];
+    let sel = 0;
+    const lookupFn = core.makeLookup(snippets, settings.caseSensitive);
+    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const render = () => {
+      const q = input.value.trim().toLowerCase();
+      items = snippets
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q))
+        .map((s) => {
+          const n = s.name.toLowerCase();
+          return { s, rank: !q ? 0 : n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3 };
+        })
+        .sort((a, b) => a.rank - b.rank || a.s.name.localeCompare(b.s.name))
+        .map((x) => x.s)
+        .slice(0, 50);
+      sel = Math.min(sel, Math.max(0, items.length - 1));
+      list.innerHTML = items.length ? items.map((s, i) => `
+        <div class="it ${i === sel ? 'on' : ''}" data-i="${i}" role="option">
+          <div><span class="ab">${esc(s.name)}</span>${s.html ? '<span class="tag">Formatted</span>' : ''}</div>
+          <div class="pv">${esc(core.humanize(s.body, lookupFn).slice(0, 90))}</div>
+        </div>`).join('') : '<div class="empty">No matching snippets</div>';
+      const on = list.querySelector('.it.on');
+      if (on) on.scrollIntoView({ block: 'nearest' });
+    };
+    const choose = (s) => {
+      closePicker();
+      el.focus();
+      if (isField(el)) el.setSelectionRange(saved.start, saved.end);
+      else if (saved.range) { const sl = getSel(el); sl.removeAllRanges(); sl.addRange(saved.range); }
+      insertSnippet(el, s, 0);
+    };
+    input.addEventListener('input', () => { sel = 0; render(); });
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); render(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); render(); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (items[sel]) choose(items[sel]); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePicker();
+        el.focus();
+        if (isField(el)) el.setSelectionRange(saved.start, saved.end);
+        else if (saved.range) { const sl = getSel(el); sl.removeAllRanges(); sl.addRange(saved.range); }
+      }
+    });
+    // Keep the page's own shortcuts out of the search box.
+    ['keyup', 'keypress'].forEach((t) => input.addEventListener(t, (e) => e.stopPropagation()));
+    list.addEventListener('mousedown', (e) => e.preventDefault());
+    list.addEventListener('click', (e) => {
+      const it = e.target.closest('.it');
+      if (it) choose(items[+it.dataset.i]);
+    });
+    const outside = (e) => { if (!e.composedPath().includes(host)) closePicker(); };
+    doc.addEventListener('mousedown', outside, true);
+    picker = { host, cleanup: () => doc.removeEventListener('mousedown', outside, true) };
+    render();
+    input.focus();
+  }
+
+  function closePicker() {
+    if (!picker) return;
+    picker.cleanup();
+    picker.host.remove();
+    picker = null;
+  }
+
   /* -------------------------------------------------------------- keyboard */
 
   function onKeyDown(e) {
@@ -363,6 +710,12 @@
           return;
         }
       }
+    }
+
+    if (settings.pickerHotkey && hotkeyMatches(e, settings.pickerHotkey)) {
+      stop(e);
+      openPicker(el);
+      return;
     }
 
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
@@ -431,14 +784,30 @@
   const onMouseDown = () => { session = null; };
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('mousedown', onMouseDown, true);
+  // Marks this page as having SnipHawk, so the page around a frame doesn't add a second copy.
+  try { document.documentElement.setAttribute('data-sniphawk', version); } catch (e) { /* ignore */ }
+  // Focus moving into a frame blurs this window: that's when editor frames get SnipHawk.
+  const onBlur = () => setTimeout(() => { if (alive()) adoptFrames(); }, 0);
+  window.addEventListener('blur', onBlur);
+  setTimeout(() => { if (alive()) adoptFrames(); }, 1500);
+
   window.__snipHawk = {
     alive,
     version,
     stop() {
       active = false;
+      closePicker();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisible);
+      walkDeep(document.documentElement, (node) => {
+        if (node.tagName !== 'IFRAME' && node.tagName !== 'FRAME') return;
+        try {
+          node.contentWindow.removeEventListener('keydown', onKeyDown, true);
+          node.contentWindow.removeEventListener('mousedown', onMouseDown, true);
+        } catch (e) { /* other origin */ }
+      });
     },
   };
 
@@ -447,7 +816,18 @@
   try {
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (msg && msg.type === 'insertSnippet') {
-        const el = editableOf(deepActive());
+        let el = editableOf(deepActive());
+        if (!el) {
+          // Focus may be inside an editor frame this page looks after.
+          let a = deepActive();
+          try {
+            while (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME') && a.contentDocument) {
+              a = a.contentDocument.activeElement;
+              while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+            }
+          } catch (e) { a = null; }
+          el = editableOf(a);
+        }
         const snip = snippets.find((s) => s.id === msg.id);
         if (!el || !snip) { reply({ ok: false }); return; }
         insertSnippet(el, snip).then(() => reply({ ok: true }), () => reply({ ok: false }));

@@ -12,6 +12,10 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 |---|---|
 | **Snippets** | Abbreviations that expand into any text, organized in folders. Expand with **Shift+Space** (or Ctrl+Space, Alt+Space, Ctrl+Shift+Space or Tab). Case-insensitive by default. |
 | **Formatted text** | Snippets can have fonts, sizes, colors, bold/italic/underline, highlights, links, pictures, lists, alignment and lines, which is great for email signatures. Paste from Outlook, Word or Gmail to keep the look, or edit the HTML directly. In Gmail, Outlook on the web and other rich editors it goes in exactly as designed; plain text boxes get the words. Copy from the popup keeps the formatting too. |
+| **ServiceNow & work tools** | Works right in the page like your own typing, so it needs no API, app or permission from your company: ServiceNow classic forms, Service Operations Workspace and other workspaces (web components / shadow DOM), work notes and comments, and the email and knowledge editors (TinyMCE frames). |
+| **Form fields** | `[[%field(Caller)]]` fills in a value from the record on screen by the name you see (Caller, Number, Short description…); `[[%field(Caller\|first)]]` takes the first word (first name), also `last`, `upper`, `lower`, `title`. It reads the form nearest to where you're typing, so several open Workspace tabs don't mix. |
+| **Next field** | `[[%tab]]` jumps to the next text box and keeps typing there, to fill several fields with one snippet. |
+| **Snippet picker** | **Ctrl+Shift+Space** opens a searchable list of your snippets right at the cursor, for when you can't remember an abbreviation. |
 | **Placeholders** | Write `%name%` in a snippet. After it expands the placeholder is selected; type over it, then press **Tab** for the next one. |
 | **Cursor position** | `[[%c]]` sets where the cursor lands after expanding. |
 | **Clipboard** | `[[%p]]` puts in whatever you last copied. |
@@ -27,6 +31,7 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **Blocked sites** | Turn SnipHawk off on chosen sites (`example.com`, `*.example.com` or `example.com/some/page`). |
 | **Storage** | On this computer, or synced with your Chrome, Edge or Firefox sign-in. Switch any time. |
 | **Saving** | Changes save by themselves; the **Save** button (or Ctrl+S) saves right away and shows when it last saved. |
+| **ServiceNow starter snippets** | Help → *Add ServiceNow starter snippets* adds a folder of ready-made replies (acknowledge, resolve, follow up, call and voicemail notes, password reset, closing in 3 days). |
 | **Backup & restore** | Back up to a `.json` file, restore (add to yours or replace), print your snippets, and go back to any of your last 20 versions. Imports **ProKeys** backups too, formatting included. |
 | **Themes** | System, Light and Dark, in Bytehawk's Hawkline sidebar design. |
 

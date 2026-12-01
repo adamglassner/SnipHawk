@@ -52,3 +52,13 @@ eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-
  const w=(fmt,exp)=>{const r=c.formatDate(base,fmt); console.log(r===exp?'ok  fmt '+fmt:'FAIL fmt '+fmt+' got '+r); if(r!==exp) process.exitCode=1;};
  w('Due D','Due 30'); w('dddd [at] h:mm A','Monday at 10:40 AM'); w('Do of MMMM','30th of November'); w('HHmm','1040'); w('M/D/YY','11/30/26');
 }
+(async()=>{
+ const c = globalThis.SH.core;
+ const fields = { 'Caller': 'abel tuter', 'Number': 'INC0012345' };
+ const ctx = { getField: async (l) => fields[l] || '' };
+ const r = await c.expandBody('Hi [[%field(Caller|first|title)]], re [[%field(Number)]][[%tab]]x [[%field(Nope)]]!', ctx);
+ const ok = r.text === 'Hi Abel, re INC0012345' + c.TAB_MARK + 'x !';
+ console.log(ok ? 'ok  field + tab' : 'FAIL field ' + JSON.stringify(r)); if (!ok) process.exitCode = 1;
+ const h = c.humanize('Hi [[%field(Caller|first)]][[%tab]]');
+ console.log(h === 'Hi (Caller) →' ? 'ok  humanize field' : 'FAIL humanize ' + h);
+})();
