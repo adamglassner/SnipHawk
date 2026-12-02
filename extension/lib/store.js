@@ -32,6 +32,13 @@
     tabSize: 4,
     blocklist: [],
     theme: 'system',
+    me: {},                 // "My info": name, first, last, title, email, phone, team, company, custom keys
+    undoExpand: true,       // Backspace right after expanding brings the abbreviation back
+    inlineHints: true,      // suggestions while typing an abbreviation, Tab to accept
+    autocorrect: true,      // typo fixer
+    builtInTypos: true,
+    typos: [],              // your own corrections: [[wrong, right], ...]
+    suggestions: true,      // smart suggestions (on this computer only)
   };
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -72,7 +79,13 @@
     const settings = { ...DEFAULT_SETTINGS, ...(d.settings || {}) };
     if (!Array.isArray(settings.pairs)) settings.pairs = DEFAULT_SETTINGS.pairs;
     if (!Array.isArray(settings.blocklist)) settings.blocklist = [];
-    const folders = Array.isArray(d.folders) ? d.folders.filter((f) => f && f.id) : [];
+    if (!settings.me || typeof settings.me !== 'object' || Array.isArray(settings.me)) settings.me = {};
+    if (!Array.isArray(settings.typos)) settings.typos = [];
+    const folders = (Array.isArray(d.folders) ? d.folders.filter((f) => f && f.id) : []).map((f) => {
+      const o = { id: f.id, name: String(f.name || 'Folder') };
+      if (f.pack && typeof f.pack === 'object') o.pack = f.pack;
+      return o;
+    });
     const ids = new Set(folders.map((f) => f.id));
     const snippets = (Array.isArray(d.snippets) ? d.snippets : [])
       .filter((s) => s && typeof s.name === 'string')
@@ -86,6 +99,20 @@
         };
         // Formatted snippets keep their HTML; body is always the plain-text version.
         if (typeof s.html === 'string' && s.html) out.html = s.html;
+        // Versions for certain sites.
+        if (Array.isArray(s.variants) && s.variants.length) {
+          out.variants = s.variants.filter((v) => v && typeof v === 'object').map((v) => {
+            const o = { id: v.id || uid(), sites: String(v.sites || ''), body: typeof v.body === 'string' ? v.body : '' };
+            if (typeof v.html === 'string' && v.html) o.html = v.html;
+            return o;
+          });
+        }
+        // Seasonal: only active between dates.
+        if (s.activeFrom) out.activeFrom = String(s.activeFrom);
+        if (s.activeTo) out.activeTo = String(s.activeTo);
+        if (s.activeYearly) out.activeYearly = true;
+        // From a shared pack.
+        if (s.pack && typeof s.pack === 'object') out.pack = s.pack;
         return out;
       });
     return { settings, folders, snippets };
@@ -148,10 +175,61 @@
    * Saves everything. opts.revision: a label to always keep a revision of the data
    * as it was before this save (otherwise one is kept at most every 5 minutes).
    */
+  const HIST_KEY = 'sh_snip_history';
+  const HIST_PER_SNIPPET = 15;
+  const HIST_GAP_MS = 2 * 60 * 1000;
+  const snippetSig = (x) => JSON.stringify([x.name, x.body, x.html || '', x.variants || []]);
+
+  /** Keeps earlier versions of each snippet (one per couple of minutes of editing). */
+  async function recordSnippetHistory(prev, next) {
+    const hist = (await local.get(HIST_KEY))[HIST_KEY] || {};
+    const now = Date.now();
+    const nextById = new Map(next.snippets.map((x) => [x.id, x]));
+    let changed = false;
+    for (const p of prev.snippets) {
+      const n = nextById.get(p.id);
+      if (n && snippetSig(n) === snippetSig(p)) continue;
+      const list = hist[p.id] || [];
+      if (n && list[0] && now - list[0].time < HIST_GAP_MS) continue;
+      list.unshift({ time: now, name: p.name, body: p.body, html: p.html || '', variants: p.variants || [], deleted: !n });
+      hist[p.id] = list.slice(0, HIST_PER_SNIPPET);
+      changed = true;
+    }
+    if (changed) {
+      const ids = Object.keys(hist);
+      if (ids.length > 1500) ids.sort((a, b) => hist[a][0].time - hist[b][0].time).slice(0, ids.length - 1500).forEach((id) => delete hist[id]);
+      await local.set({ [HIST_KEY]: hist });
+    }
+  }
+
+  async function snippetHistory(id) {
+    return ((await local.get(HIST_KEY))[HIST_KEY] || {})[id] || [];
+  }
+
+  /* Usage stats and smart suggestions live on this computer only (never synced). */
+  const STATS_KEY = 'sh_stats';
+  const SUGG_KEY = 'sh_suggestions';
+  async function stats() {
+    const st = (await local.get(STATS_KEY))[STATS_KEY];
+    return st && typeof st === 'object' ? st : { snippets: {}, days: {}, typos: 0, since: Date.now() };
+  }
+  async function resetStats() { await local.remove(STATS_KEY); }
+  async function suggestions() {
+    return ((await local.get(SUGG_KEY))[SUGG_KEY] || []).filter((x) => !x.dismissed);
+  }
+  async function dismissSuggestion(h) {
+    const list = (await local.get(SUGG_KEY))[SUGG_KEY] || [];
+    const it = list.find((x) => x.hash === h);
+    if (it) { it.dismissed = true; it.text = ''; }
+    await local.set({ [SUGG_KEY]: list });
+  }
+  async function clearNoticed() { await local.remove(['sh_phrases', SUGG_KEY]); }
+
   async function save(data, opts = {}) {
     const clean = normalize(data);
     const previous = await load();
     await addRevision(previous, opts.revision, !!opts.revision);
+    try { await recordSnippetHistory(previous, clean); } catch (e) { /* history is best-effort */ }
     const mode = await getMode();
     if (mode === 'sync') await writeSync(clean);
     // Local copy is always kept, so switching back to local never loses anything.
@@ -198,5 +276,6 @@
   SH.store = {
     DEFAULT_SETTINGS, defaultData, normalize, load, save, getMode, setMode,
     revisions, restoreRevision, syncUsage, onChange, uid,
+    snippetHistory, stats, resetStats, suggestions, dismissSuggestion, clearNoticed,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

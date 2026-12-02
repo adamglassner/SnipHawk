@@ -31,7 +31,7 @@
     sel = Math.min(sel, Math.max(0, items.length - 1));
     $('#list').innerHTML = items.length ? items.map((s, i) => `
       <div class="item ${i === sel ? 'on' : ''}" data-i="${i}" title="Click to insert into the page">
-        <div class="txt"><div class="abbr">${esc(s.name)}</div><div class="prev">${esc(core.humanize(s.body, core.makeLookup(data.snippets, data.settings.caseSensitive)).slice(0, 80))}</div></div>
+        <div class="txt"><div class="abbr">${esc(s.name)}${core.isActive(s) ? '' : ' <span class="off">off now</span>'}</div><div class="prev">${esc(core.humanize(s.body, core.makeLookup(data.snippets, data.settings.caseSensitive)).slice(0, 80))}</div></div>
         <div class="acts">
           <button class="btn sm icon" data-act="copy" title="Copy">${icon('copy')}</button>
           <button class="btn sm icon" data-act="edit" title="Edit">${icon('edit')}</button>

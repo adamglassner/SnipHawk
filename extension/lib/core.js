@@ -282,6 +282,156 @@
   /** Macro text written inside formatted snippets: drop tags, decode entities. */
   const macroText = (s) => s.replace(/<[^>]*>/g, '').replace(/&(#?\w+);/g, (m, e) => (e in ENTITIES ? ENTITIES[e] : m));
 
+  /** Keys for "My info": "Phone number" and "phone" both find phone. */
+  function meKey(k) {
+    const x = String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    return ({ fullname: 'name', firstname: 'first', lastname: 'last', jobtitle: 'title', mail: 'email', phonenumber: 'phone', mobile: 'phone', department: 'team' })[x] || x;
+  }
+
+  /*
+   * Blocks:
+   *   [[%pick]]One way[[%or]]Another way[[%endpick]]       picks one at random (mix it up)
+   *   [[%if(Label)]]...[[%else]]...[[%endif]]               shown when a fill-in checkbox is ticked
+   *   [[%if(Priority=High)]]...[[%endif]]                    or when a fill-in answer matches
+   */
+  const BLOCK_PICK = /\[\[\s*%pick\s*\]\]([\s\S]*?)\[\[\s*%endpick\s*\]\]/gi;
+  const BLOCK_IF = /\[\[\s*%if\(([\s\S]*?)\)\s*\]\]([\s\S]*?)\[\[\s*%endif\s*\]\]/gi;
+
+  function processBlocks(body, ctx, html) {
+    let out = String(body).replace(BLOCK_PICK, (m, inner) => {
+      const opts = inner.split(/\[\[\s*%or\s*\]\]/i);
+      if (ctx.previewAll) return opts[0];
+      const r = ctx.random ? ctx.random() : Math.random();
+      return opts[Math.min(opts.length - 1, Math.floor(r * opts.length))];
+    });
+    // Innermost-first so simple nesting works.
+    for (let i = 0; i < 10 && BLOCK_IF.test(out); i++) {
+      BLOCK_IF.lastIndex = 0;
+      out = out.replace(/\[\[\s*%if\(([^\]]*?)\)\s*\]\]((?:(?!\[\[\s*%if\()[\s\S])*?)\[\[\s*%endif\s*\]\]/gi, (m, cond, inner) => {
+        const [yes, no = ''] = inner.split(/\[\[\s*%else\s*\]\]/i);
+        return testCondition(html ? macroText(cond) : cond, ctx) ? yes : no;
+      });
+    }
+    BLOCK_IF.lastIndex = 0;
+    return out;
+  }
+
+  function testCondition(cond, ctx) {
+    if (ctx.previewAll) return true;
+    const form = ctx.form || {};
+    const get = (label) => form[label.trim().toLowerCase()];
+    const m = cond.match(/^(.*?)(!=|=)(.*)$/s);
+    if (m) {
+      const v = String(get(m[1]) ?? '').trim().toLowerCase();
+      const want = m[3].trim().toLowerCase();
+      return m[2] === '=' ? v === want : v !== want;
+    }
+    const v = get(cond);
+    return v === true || (typeof v === 'string' && v.trim() !== '');
+  }
+
+  /**
+   * The questions a snippet asks before inserting (fill-in forms), in order, including those in
+   * embedded snippets. Each: { type: input|paragraph|choice|check, label, key, options, def }.
+   */
+  function parseForm(body, getSnippet, depth = 0, acc = new Map()) {
+    const re = /\[\[(.*?)\]\]/gs;
+    let m;
+    while ((m = re.exec(String(body || '')))) {
+      const inner = macroText(m[1]).trim();
+      let f = inner.match(/^%(input|paragraph|choice|check)\((.*)\)$/is);
+      if (f) {
+        const type = f[1].toLowerCase();
+        const args = f[2].split('|').map((x) => x.trim());
+        const label = args[0];
+        if (!label) continue;
+        const key = label.toLowerCase();
+        const prev = acc.get(key);
+        if (prev && !prev.fromIf) continue;
+        acc.set(key, {
+          type, label, key,
+          options: type === 'choice' ? args.slice(1).filter(Boolean) : [],
+          def: type === 'check' ? false : (args[1] || ''),
+          text: type === 'check' ? (args[1] || '') : '',
+        });
+        continue;
+      }
+      f = inner.match(/^%if\((.*)\)$/is);
+      if (f) {
+        const mm = f[1].match(/^(.*?)(!=|=)/s);
+        const label = (mm ? mm[1] : f[1]).trim();
+        const key = label.toLowerCase();
+        if (label && !acc.has(key)) acc.set(key, { type: mm ? 'input' : 'check', label, key, options: [], def: mm ? '' : false, text: '', fromIf: true });
+        continue;
+      }
+      f = inner.match(/^=(.+)$/s) || inner.match(/^%s\((.+)\)$/is);
+      if (f && getSnippet && depth < 5) {
+        const sn = getSnippet(f[1].trim());
+        if (sn) parseForm(sn.html || sn.body, getSnippet, depth + 1, acc);
+      }
+    }
+    return [...acc.values()];
+  }
+
+  /** The version of a snippet for this page: a site version when one matches, else the main text. */
+  function resolveVariant(s, url) {
+    if (!s || !Array.isArray(s.variants) || !url) return s;
+    for (const v of s.variants) {
+      const sites = String(v.sites || '').split(/[,\s]+/).filter(Boolean);
+      if (sites.length && isBlocked(sites, url)) {
+        const r = { ...s, body: v.body || '', variantId: v.id };
+        if (v.html) r.html = v.html; else delete r.html;
+        return r;
+      }
+    }
+    return s;
+  }
+
+  /** Seasonal snippets: only expand between their dates (optionally every year). */
+  function isActive(s, now = new Date()) {
+    if (!s || (!s.activeFrom && !s.activeTo)) return true;
+    const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+    if (s.activeYearly) {
+      const md = today.slice(5);
+      const f = (s.activeFrom || '').slice(5) || '01-01';
+      const t = (s.activeTo || '').slice(5) || '12-31';
+      return f <= t ? md >= f && md <= t : md >= f || md <= t;
+    }
+    if (s.activeFrom && today < s.activeFrom) return false;
+    if (s.activeTo && today > s.activeTo) return false;
+    return true;
+  }
+
+  /* --------------------------------------------------------------- typos */
+
+  const TYPOS = Object.fromEntries(`abotu about|abscence absence|accomodate accommodate|acheive achieve|acknowlege acknowledge|acording according|adress address|agian again|allready already|anual annual|apparantly apparently|appearence appearance|arguement argument|assistence assistance|assitance assistance|attatch attach|attatched attached|attachement attachment|attachemnt attachment|availible available|avaliable available|acess access|accesss access|basicly basically|becasue because|becuase because|beggining beginning|beleive believe|belive believe|buisness business|calender calendar|catagory category|cemetary cemetery|collegue colleague|comming coming|commitee committee|completly completely|concious conscious|copmuter computer|curiousity curiosity|cusomer customer|custoemr customer|definately definitely|definatly definitely|desicion decision|diffrent different|dissapoint disappoint|doesnt doesn't|dont don't|didnt didn't|isnt isn't|wasnt wasn't|couldnt couldn't|shouldnt shouldn't|wouldnt wouldn't|havent haven't|hasnt hasn't|arent aren't|werent weren't|thats that's|theyre they're|youve you've|embarass embarrass|emial email|eamil email|enviroment environment|equipement equipment|existance existence|experiance experience|familar familiar|finaly finally|foriegn foreign|foward forward|freind friend|futher further|gaurantee guarantee|goverment government|grammer grammar|happend happened|harrass harass|hte the|immediatly immediately|independant independent|infomation information|insatll install|intsall install|interupt interrupt|isssue issue|isue issue|jsut just|knowlege knowledge|knwo know|konw know|liason liaison|libary library|lisence license|maintainance maintenance|managment management|millenium millennium|mispell misspell|neccessary necessary|necesary necessary|noticable noticeable|occassion occasion|occured occurred|occurence occurrence|occuring occurring|oppurtunity opportunity|paralell parallel|pasword password|passowrd password|peice piece|perfomance performance|persue pursue|posession possession|possibilty possibility|prefered preferred|priviledge privilege|probaly probably|problme problem|proffesional professional|publically publicly|recieve receive|recieved received|recived received|reciept receipt|recomend recommend|recommed recommend|refered referred|relevent relevant|remeber remember|reslove resolve|resloved resolved|resovled resolved|responsability responsibility|resturant restaurant|rythm rhythm|schedual schedule|seperate separate|seperated separated|seperately separately|similiar similar|sincerly sincerely|speach speech|succes success|sucess success|succesful successful|sucessful successful|suprise surprise|taht that|teh the|tehy they|thier their|thnaks thanks|thansk thanks|threshhold threshold|ticekt ticket|tikcet ticket|tommorow tomorrow|tommorrow tomorrow|tounge tongue|truely truly|udpate update|upadte update|untill until|usualy usually|waht what|whta what|wich which|whcih which|wierd weird|wnat want|writting writing|yeild yield`.split('|').map((p) => { const i = p.indexOf(' '); return [p.slice(0, i), p.slice(i + 1)]; }));
+
+  /** The correction for a typed word, keeping its capitals, or null. custom: [[wrong, right], ...]. */
+  function fixTypo(word, custom, useBuiltIn = true) {
+    const lower = String(word).toLowerCase();
+    let fix = null;
+    for (const [w, r] of custom || []) if (String(w).toLowerCase() === lower) { fix = r; break; }
+    if (fix == null && useBuiltIn && Object.prototype.hasOwnProperty.call(TYPOS, lower)) fix = TYPOS[lower];
+    if (fix == null || fix === word) return null;
+    if (word.length > 1 && word === word.toUpperCase() && /\p{L}/u.test(word)) return fix.toUpperCase();
+    if (/^\p{Lu}/u.test(word)) return fix.charAt(0).toUpperCase() + fix.slice(1);
+    return fix;
+  }
+
+  /** Phrases for smart suggestions: compared without case, spacing or end punctuation. */
+  function phraseKey(text) {
+    return String(text).toLowerCase().replace(/\s+/g, ' ').replace(/[\s.!?,;:]+$/, '').trim();
+  }
+  function hash(text) {
+    let h1 = 0x811c9dc5, h2 = 0x1000193;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = Math.imul(h2 ^ c, 2246822519);
+    }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + text.length.toString(36);
+  }
+
   /**
    * Expands macros in a snippet body.
    * ctx: { getSnippet(name) -> snippet|null, getClipboard() -> Promise<string>,
@@ -301,6 +451,7 @@
       return clip;
     };
 
+    body = processBlocks(body, ctx, html);
     const parts = [];
     const re = /\[\[(.*?)\]\]/gs;
     let last = 0;
@@ -322,6 +473,33 @@
       if (/^%p$/i.test(inner)) return { text: await getClip() };
       if (/^%c$/i.test(inner)) return { html: depth === 0 ? (html ? CARET_MARK : CURSOR) : '', text: '' };
       if (/^%tab$/i.test(inner)) return { html: html ? '' : TAB_MARK, text: '' };
+      if (/^%greeting$/i.test(inner)) {
+        const h = now.getHours();
+        return { text: h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening' };
+      }
+      const me = inner.match(/^%me\((.*)\)$/is);
+      if (me) {
+        const parts = me[1].split('|').map((x) => x.trim());
+        const key = meKey(parts.shift());
+        const value = (ctx.me && ctx.me[key]) || '';
+        if (!value && ctx.mePreview) return { html: ctx.mePreview(key), text: '' };
+        return { text: applyMods(value, parts.map((x) => x.toLowerCase())) };
+      }
+      const fm = inner.match(/^%(input|paragraph|choice|check)\((.*)\)$/is);
+      if (fm) {
+        const type = fm[1].toLowerCase();
+        const args = fm[2].split('|');
+        const label = args[0].trim();
+        const key = label.toLowerCase();
+        if (ctx.form && key in ctx.form) {
+          const v = ctx.form[key];
+          if (type === 'check') return { text: v ? (args[1] || '') : '' };
+          return { text: String(v) };
+        }
+        if (ctx.formPreview) return { html: ctx.formPreview(label, type, args.slice(1)), text: '' };
+        if (type === 'check') return { text: '' };
+        return { text: args[1] || '' };
+      }
       const fld = inner.match(/^%field\((.*)\)$/is);
       if (fld) {
         const parts = fld[1].split('|').map((x) => x.trim());
@@ -403,7 +581,8 @@
 
   /** Snippet text for lists and menus: dates shown as they'd come out now, other macros in plain words. */
   function humanize(body, getSnippet, depth = 0) {
-    return String(body).replace(/\[\[(.*?)\]\]/gs, (raw, inner) => {
+    const firstPick = String(body).replace(BLOCK_PICK, (m, inner) => inner.split(/\[\[\s*%or\s*\]\]/i)[0]);
+    return firstPick.replace(/\[\[(.*?)\]\]/gs, (raw, inner) => {
       const t = inner.trim();
       const d = t.match(/^%d\((.*)\)$/s);
       if (d) { const [fmt, off] = splitOnce(d[1], '|'); return formatDate(shiftDate(new Date(), off), fmt || 'MMMM D, YYYY'); }
@@ -417,6 +596,12 @@
       const fl = t.match(/^%field\(([^|)]*)/i);
       if (fl) return '(' + fl[1].trim() + ')';
       if (/^%tab$/i.test(t)) return ' → ';
+      if (/^%greeting$/i.test(t)) { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
+      const mm = t.match(/^%me\(([^|)]*)/i);
+      if (mm) return '(my ' + mm[1].trim() + ')';
+      const fi = t.match(/^%(input|paragraph|choice|check)\(([^|)]*)/i);
+      if (fi) return '[' + fi[2].trim() + ']';
+      if (/^%(pick|or|endpick|else|endif)$/i.test(t) || /^%if\(/i.test(t)) return '';
       return raw;
     }).replace(/\s+/g, ' ').trim();
   }
@@ -447,7 +632,9 @@
 
   function makeLookup(snippets, caseSensitive) {
     const map = new Map();
+    const now = new Date();
     for (const s of snippets) {
+      if (!isActive(s, now)) continue;
       const key = caseSensitive ? s.name : s.name.toLowerCase();
       if (key && !map.has(key)) map.set(key, s);
     }
@@ -473,5 +660,6 @@
     formatDate, shiftDate, evaluateMath, formatNumber, expandBody,
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
     browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
+    parseForm, resolveVariant, isActive, fixTypo, TYPOS, phraseKey, hash, meKey,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

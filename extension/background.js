@@ -31,7 +31,7 @@ async function injectIntoOpenTabs() {
   }).catch(() => { /* pages the browser protects, like the web store */ })));
 }
 
-chrome.runtime.onStartup.addListener(buildMenus);
+chrome.runtime.onStartup.addListener(() => { buildMenus(); updateBadge(); });
 store.onChange(debounce(buildMenus, 400));
 
 /* ------------------------------------------------------------ clipboard */
@@ -68,8 +68,109 @@ async function readClipboard() {
   }
 }
 
+/* ------------------------------------------- stats and smart suggestions */
+
+// One writer for usage stats and phrase counts, so tabs never overwrite each other.
+let statsQueue = Promise.resolve();
+const queue = (fn) => { statsQueue = statsQueue.then(fn, fn).catch(() => {}); return statsQueue; };
+const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+function recordUse(id, saved) {
+  return queue(async () => {
+    const st = await store.stats();
+    st.snippets = st.snippets || {};
+    st.days = st.days || {};
+    const e = st.snippets[id] || { uses: 0, saved: 0, last: 0 };
+    e.uses++;
+    e.saved += Math.max(0, saved | 0);
+    e.last = Date.now();
+    st.snippets[id] = e;
+    const k = dayKey();
+    const day = st.days[k] || { uses: 0, saved: 0 };
+    day.uses++;
+    day.saved += Math.max(0, saved | 0);
+    st.days[k] = day;
+    const keys = Object.keys(st.days).sort();
+    keys.slice(0, Math.max(0, keys.length - 400)).forEach((x) => delete st.days[x]);
+    await chrome.storage.local.set({ sh_stats: st });
+  });
+}
+
+function recordTypo() {
+  return queue(async () => {
+    const st = await store.stats();
+    st.typos = (st.typos || 0) + 1;
+    const k = dayKey();
+    st.days = st.days || {};
+    const day = st.days[k] || { uses: 0, saved: 0 };
+    day.typos = (day.typos || 0) + 1;
+    st.days[k] = day;
+    await chrome.storage.local.set({ sh_stats: st });
+  });
+}
+
+/*
+ * Smart suggestions: count sentences you type. The first time only a fingerprint is kept;
+ * the words are kept from the second time, and on the third it becomes a suggestion.
+ * Everything stays in this browser's local storage.
+ */
+function recordPhrases(list) {
+  return queue(async () => {
+    const data = await store.load();
+    if (!data.settings.suggestions) return;
+    const got = await chrome.storage.local.get(['sh_phrases', 'sh_suggestions']);
+    const phrases = got.sh_phrases || {};
+    const sugg = got.sh_suggestions || [];
+    const covered = new Set(data.snippets.map((x) => core.phraseKey(x.body)));
+    const now = Date.now();
+    let changedSugg = false;
+    for (const text of list.slice(0, 40)) {
+      const key = core.phraseKey(text);
+      if (key.length < 20 || covered.has(key)) continue;
+      const h = core.hash(key);
+      const e = phrases[h] || { n: 0, last: 0 };
+      if (now - e.last < 5 * 1000) continue; // same moment, not a repeat
+      e.n++;
+      e.last = now;
+      if (e.n >= 2) e.text = String(text).trim().slice(0, 300);
+      phrases[h] = e;
+      if (e.n >= 3) {
+        const ex = sugg.find((x) => x.hash === h);
+        if (!ex) { sugg.unshift({ hash: h, text: e.text, count: e.n, first: now, last: now, seen: false }); changedSugg = true; }
+        else if (!ex.dismissed) { ex.count = e.n; ex.last = now; if (!ex.text) ex.text = e.text; changedSugg = true; }
+      }
+    }
+    const hs = Object.keys(phrases);
+    if (hs.length > 3000) hs.sort((a, b) => phrases[a].last - phrases[b].last).slice(0, hs.length - 3000).forEach((x) => delete phrases[x]);
+    const out = { sh_phrases: phrases };
+    if (changedSugg) out.sh_suggestions = sugg.slice(0, 100);
+    await chrome.storage.local.set(out);
+    if (changedSugg) updateBadge();
+  });
+}
+
+async function updateBadge() {
+  const list = (await chrome.storage.local.get('sh_suggestions')).sh_suggestions || [];
+  const n = list.filter((x) => !x.dismissed && !x.seen).length;
+  try {
+    await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+    await chrome.action.setBadgeText({ text: n ? String(n) : '' });
+  } catch (e) { /* ignore */ }
+}
+
+async function markSuggestionsSeen() {
+  const list = (await chrome.storage.local.get('sh_suggestions')).sh_suggestions || [];
+  list.forEach((x) => { x.seen = true; });
+  await chrome.storage.local.set({ sh_suggestions: list });
+  updateBadge();
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
+  if (msg.type === 'stat') { recordUse(String(msg.id), msg.saved); return; }
+  if (msg.type === 'typo') { recordTypo(); return; }
+  if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
+  if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
   if (msg.type === 'clipboard') {
     readClipboard().then((text) => reply({ text }));
     return true;

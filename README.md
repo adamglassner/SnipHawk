@@ -16,6 +16,16 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **Form fields** | `[[%field(Caller)]]` fills in a value from the record on screen by the name you see (Caller, Number, Short description…); `[[%field(Caller\|first)]]` takes the first word (first name), also `last`, `upper`, `lower`, `title`. It reads the form nearest to where you're typing, so several open Workspace tabs don't mix. |
 | **Next field** | `[[%tab]]` jumps to the next text box and keeps typing there, to fill several fields with one snippet. |
 | **Snippet picker** | **Ctrl+Shift+Space** opens a searchable list of your snippets right at the cursor, for when you can't remember an abbreviation. |
+| **Fill-in forms** | A snippet can ask questions before it goes in: text boxes, paragraphs, dropdowns (`[[%choice(Priority\|Low\|Medium\|High)]]`), checkboxes, and optional sections that only appear when a box is ticked or an answer matches (`[[%if(Priority=High)]]…[[%endif]]`). Live preview; Ctrl+Enter inserts. |
+| **Smart suggestions** | Notices sentences you type again and again and offers to make them snippets (with a count on the toolbar icon), and reminds you of an abbreviation when you type out a snippet's text by hand. Counted in your browser only. |
+| **Insights** | Time and keystrokes saved, a 30-day chart, most-used snippets, snippets you haven't used lately, and typos fixed. |
+| **Snippet packs** | Share a folder as a pack file. Teammates add it in one click; sharing an updated pack updates their copies but keeps snippets they changed themselves. No server or account. |
+| **Typing helpers** | Backspace right after an expansion brings your abbreviation back; matching snippets appear under the cursor as you type an abbreviation (Tab takes one); a typo fixer with 180+ common typos plus your own. |
+| **My info** | Your name, title, phone and more, kept once in Settings and used anywhere with `[[%me(phone)]]`, so shared packs fill in each person's details. |
+| **Site versions** | The same abbreviation can give different text on certain sites, like a formal signature in ServiceNow and a casual one in Gmail. |
+| **Seasonal snippets** | Snippets that only work between two dates, optionally every year (holiday out-of-office notes). |
+| **Mix it up** | `[[%pick]]A[[%or]]B[[%endpick]]` picks one wording at random so replies don't all read the same; `[[%greeting]]` says Good morning/afternoon/evening. |
+| **Snippet history** | Each snippet keeps its earlier versions; bring one back from **History** in the editor. |
 | **Placeholders** | Write `%name%` in a snippet. After it expands the placeholder is selected; type over it, then press **Tab** for the next one. |
 | **Cursor position** | `[[%c]]` sets where the cursor lands after expanding. |
 | **Clipboard** | `[[%p]]` puts in whatever you last copied. |

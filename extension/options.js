@@ -38,7 +38,7 @@
       await chrome.storage.local.remove('sh_pending_new');
       newSnippet(pending && Date.now() - pending.time < 60000 ? pending.body : '');
       history.replaceState(null, '', location.pathname);
-    } else if (['settings', 'blocklist', 'backup', 'help', 'about'].includes(hash)) {
+    } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights'].includes(hash)) {
       showView(hash);
     } else if (data.snippets.length) {
       selectedId = data.snippets[0].id;
@@ -139,11 +139,13 @@
     $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     $$('.view').forEach((s) => s.classList.toggle('on', s.id === 'view-' + v));
     if (v === 'backup') renderRevisions();
+    if (v === 'insights') renderInsights();
     if (v === 'settings') renderSettings();
   }
 
   function renderSide() {
     $('#nav-count').textContent = data.snippets.length;
+    updateNavSuggestions();
     $('#power').checked = data.settings.enabled;
     $('.power').classList.toggle('off', !data.settings.enabled);
     $('#power-label').textContent = data.settings.enabled ? 'SnipHawk is on' : 'SnipHawk is off';
@@ -168,8 +170,8 @@
     ];
     for (const f of data.folders) {
       rows.push(`<div class="folder ${folderFilter === f.id ? 'on' : ''}" data-f="${esc(f.id)}">${icon('folder')}
-        <span class="name">${esc(f.name)}</span><span class="n">${count((s) => s.folderId === f.id)}</span>
-        <span class="acts"><button data-act="rename" title="Rename">${icon('edit')}</button><button data-act="delete" title="Delete folder">${icon('trash')}</button></span></div>`);
+        <span class="name">${esc(f.name)}${f.pack ? `<span class="ftag" title="${esc(f.pack.mine ? 'You shared this pack' : 'Pack' + (f.pack.author ? ' from ' + f.pack.author : ''))}">v${f.pack.version || 1}</span>` : ''}</span><span class="n">${count((s) => s.folderId === f.id)}</span>
+        <span class="acts"><button data-act="pack" title="Share as a pack">${icon('share')}</button><button data-act="rename" title="Rename">${icon('edit')}</button><button data-act="delete" title="Delete folder">${icon('trash')}</button></span></div>`);
     }
     if (!data.folders.length) rows.push('<div class="hint" style="padding:4px 10px">No folders yet.</div>');
     $('#folders').innerHTML = rows.join('');
@@ -233,6 +235,7 @@
       if (act) {
         e.stopPropagation();
         if (act.dataset.act === 'rename') renameFolder(row.dataset.f);
+        else if (act.dataset.act === 'pack') exportPack(row.dataset.f);
         else deleteFolder(row.dataset.f);
         return;
       }
@@ -328,15 +331,19 @@
   /* -------------------------------------------------------------- editor */
 
   const TOOLS = [
-    { icon: 'braces', label: 'Placeholder', insert: '%name%', select: [1, 5], tip: 'A blank to fill in. Tab jumps to the next one.' },
-    { icon: 'cursor', label: 'Cursor', insert: '[[%c]]', tip: 'Where the cursor lands after expanding' },
-    { icon: 'clipboard', label: 'Clipboard', insert: '[[%p]]', tip: 'What you last copied' },
+    { icon: 'braces', label: 'Placeholder', insert: '%name%', select: [1, 5], tip: 'A blank to fill in after it expands. Tab jumps to the next one.' },
+    { icon: 'form', label: 'Fill-in field', insert: 'fillin', tip: 'Asks you a question before inserting: a text box, dropdown, checkbox or optional section' },
     { icon: 'calendar', label: 'Date & time', insert: 'date', tip: 'Today\'s date or time, or one relative to it, in the style you pick' },
-    { icon: 'link', label: 'Page URL', insert: '[[%u]]', tip: 'The address of the page you\'re on' },
-    { icon: 'snippets', label: 'Embed snippet', insert: null, tip: 'Insert another snippet inside this one' },
-    { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when the snippet expands' },
     { icon: 'search', label: 'Form field', insert: 'field', tip: 'Fills in a value from the form you are on, like Caller or Number in ServiceNow' },
     { icon: 'keyboard', label: 'Next field', insert: '[[%tab]]', tip: 'Jumps to the next text box and keeps typing there (fill several fields at once)' },
+    { icon: 'user', label: 'My info', insert: 'me', tip: 'Your name, title, phone and so on, from Settings → My info' },
+    { icon: 'shuffle', label: 'Mix it up', insert: '[[%pick]]First way to say it[[%or]]Second way to say it[[%endpick]]', select: [9, 30], tip: 'Picks one of several wordings at random, so replies don\'t all read the same' },
+    { icon: 'cursor', label: 'Cursor', insert: '[[%c]]', tip: 'Where the cursor lands after expanding', more: true },
+    { icon: 'clipboard', label: 'Clipboard', insert: '[[%p]]', tip: 'What you last copied', more: true },
+    { icon: 'sun', label: 'Greeting', insert: '[[%greeting]]', tip: 'Good morning, Good afternoon or Good evening, by the time of day', more: true },
+    { icon: 'link', label: 'Page URL', insert: '[[%u]]', tip: 'The address of the page you\'re on', more: true },
+    { icon: 'snippets', label: 'Embed snippet', insert: null, tip: 'Puts another snippet inside this one', more: true },
+    { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when the snippet expands', more: true },
   ];
 
   const FONTS = ['Arial', 'Calibri', 'Cambria', 'Candara', 'Century Gothic', 'Comic Sans MS', 'Consolas', 'Courier New',
@@ -345,6 +352,10 @@
   const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
 
   let editorCleanup = null;
+  let editVariantId = null;  // which site version is open in the editor (null = main text)
+  let editorFor = null;
+  let editingParent = null;
+  let editingTarget = null; // the main text or the site version open in the editor
 
   function renderEditor() {
     if (editorCleanup) { editorCleanup(); editorCleanup = null; }
@@ -354,7 +365,18 @@
       ed.innerHTML = `<div class="empty" style="margin-top:60px">${icon('edit')}<b>Pick a snippet to edit</b>or create a new one.</div>`;
       return;
     }
-    const formatted = !!s.html;
+    if (editorFor !== s.id) { editVariantId = null; editorFor = s.id; }
+    editingParent = s;
+    const variants = s.variants || [];
+    let t = s; // what the text box edits: the main text or a site version
+    if (editVariantId) {
+      t = variants.find((v) => v.id === editVariantId) || s;
+      if (t === s) editVariantId = null;
+    }
+    editingTarget = t;
+    const formatted = !!t.html;
+    const primary = TOOLS.map((x, i) => ({ x, i })).filter(({ x }) => !x.more);
+    const more = TOOLS.map((x, i) => ({ x, i })).filter(({ x }) => x.more);
     ed.innerHTML = `
       <div class="ed-top">
         <label class="field"><span>Abbreviation</span>
@@ -368,25 +390,55 @@
           </select>
         </label>
       </div>
+      ${variants.length ? `<div class="vtabs" id="ed-vtabs">
+        <button class="vtab ${!editVariantId ? 'on' : ''}" data-v="">${icon('globe')}Everywhere else</button>
+        ${variants.map((v) => `<button class="vtab ${v.id === editVariantId ? 'on' : ''}" data-v="${esc(v.id)}">${esc(v.sites || 'No sites yet')}</button>`).join('')}
+        <button class="vtab add" data-v="+" title="Different text on certain sites">${icon('plus')}</button>
+      </div>` : ''}
+      ${editVariantId ? `<div class="vsites">
+        <label class="field"><span>Use this version on</span>
+          <input class="input" id="ed-sites" value="${esc(t.sites)}" placeholder="service-now.com, mail.google.com" spellcheck="false">
+          <div class="hint">Site addresses, separated by commas. <code>service-now.com</code> covers every ServiceNow instance.</div></label>
+        <button class="btn sm danger" id="ed-vdel">${icon('trash')}Remove this version</button>
+      </div>` : ''}
       <div class="ed-textbar">
-        <span class="ed-label">Text</span>
+        <span class="ed-label">${editVariantId ? 'Text on these sites' : 'Text'}</span>
         <div class="seg" id="ed-mode" title="Formatted text keeps fonts, colors and layout, for example an email signature">
           <button data-m="plain" class="${formatted ? '' : 'on'}">Plain text</button>
           <button data-m="rich" class="${formatted ? 'on' : ''}">Formatted text</button>
         </div>
       </div>
-      <div class="toolbar">${TOOLS.map((t, i) => `<button class="chip" data-tool="${i}" title="${esc(t.tip)}">${icon(t.icon)}${esc(t.label)}</button>`).join('')}</div>
+      <div class="toolbar">${primary.map(({ x, i }) => `<button class="chip" data-tool="${i}" title="${esc(x.tip)}">${icon(x.icon)}${esc(x.label)}</button>`).join('')}
+        <span class="more-wrap"><button class="chip" id="ed-more" aria-haspopup="true">${icon('more')}More</button>
+          <div class="more-menu" id="ed-more-menu" hidden>${more.map(({ x, i }) => `<button data-tool="${i}" title="${esc(x.tip)}">${icon(x.icon)}<span><b>${esc(x.label)}</b><small>${esc(x.tip)}</small></span></button>`).join('')}</div></span>
+      </div>
       <div class="macro-bar" id="ed-macro-bar" hidden></div>
       ${formatted ? richToolbarHtml() : ''}
       ${formatted ?
         `<div class="rich-area paper" id="ed-rich" contenteditable="true" spellcheck="true"></div>
          <textarea class="input code" id="ed-source" spellcheck="false" hidden></textarea>
          <div class="hint">Tip: paste a signature from Outlook, Word or Gmail and it keeps its look. Pictures need a web address or can be pasted in.</div>` :
-        `<textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(s.body)}</textarea>`}
+        `<textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(t.body)}</textarea>`}
       <label class="field" style="margin-top:16px"><span>Preview</span></label>
       <div class="preview-box ${formatted ? 'paper' : ''}" id="ed-preview"></div>
+      <div class="ed-more">
+        <div class="ed-more-row">
+          <div>${icon('globe')}<span><b>Different text on certain sites</b><small>For example a formal signature in ServiceNow and a casual one in Gmail.</small></span></div>
+          <button class="btn sm" id="ed-vadd">${icon('plus')}Add a site version</button>
+        </div>
+        <div class="ed-more-row">
+          <div>${icon('calendar')}<span><b>Only works between dates</b><small id="ed-season-status">${esc(seasonText(s))}</small></span></div>
+          <div class="season">
+            <input class="input" type="date" id="ed-from" value="${esc(s.activeFrom || '')}" aria-label="From">
+            <span>to</span>
+            <input class="input" type="date" id="ed-to" value="${esc(s.activeTo || '')}" aria-label="To">
+            <label class="mini-chk" title="Repeat these dates every year"><input type="checkbox" id="ed-yearly" ${s.activeYearly ? 'checked' : ''}>Every year</label>
+          </div>
+        </div>
+      </div>
       <div class="ed-foot">
         <div class="status" id="ed-status">${icon('check')}Saved</div>
+        <button class="btn sm" id="ed-hist" title="Earlier versions of this snippet">${icon('history')}History</button>
         <button class="btn sm" id="ed-copy">${icon('copy')}Copy</button>
         <button class="btn sm" id="ed-dup">${icon('layers')}Duplicate</button>
         <button class="btn sm danger" id="ed-del">${icon('trash')}Delete</button>
@@ -412,14 +464,66 @@
       renderFolders(); renderList();
     });
 
-    $$('#ed-mode button').forEach((b) => b.addEventListener('click', () => switchMode(s, b.dataset.m)));
+    $$('#ed-mode button').forEach((b) => b.addEventListener('click', () => switchMode(t, b.dataset.m)));
 
     let target; // { insert(text, select), currentMacro(), replaceMacro(m, text) }
-    if (formatted) target = bindRich(s);
-    else target = bindPlain(s);
+    if (formatted) target = bindRich(t);
+    else target = bindPlain(t);
     currentTarget = target;
 
-    $$('.toolbar .chip').forEach((b) => b.addEventListener('click', () => useTool(TOOLS[+b.dataset.tool], target)));
+    $$('.toolbar .chip[data-tool], .more-menu [data-tool]').forEach((b) => b.addEventListener('click', () => {
+      $('#ed-more-menu').hidden = true;
+      useTool(TOOLS[+b.dataset.tool], target);
+    }));
+    $('#ed-more').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const m = $('#ed-more-menu');
+      m.hidden = !m.hidden;
+      if (!m.hidden) {
+        const close = (ev) => { if (!ev.target.closest('.more-wrap')) { m.hidden = true; document.removeEventListener('mousedown', close); } };
+        document.addEventListener('mousedown', close);
+      }
+    });
+
+    // Site versions
+    $$('#ed-vtabs .vtab').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.v === '+') return addVariant(s);
+      editVariantId = b.dataset.v || null;
+      renderEditor();
+    }));
+    $('#ed-vadd').addEventListener('click', () => addVariant(s));
+    if (editVariantId) {
+      $('#ed-sites').addEventListener('input', (e) => {
+        t.sites = e.target.value;
+        const tab = $(`#ed-vtabs .vtab[data-v="${CSS.escape(t.id)}"]`);
+        if (tab) tab.textContent = t.sites || 'No sites yet';
+        touch(t);
+      });
+      $('#ed-vdel').addEventListener('click', async () => {
+        const ok = await dialog({ title: 'Remove this site version?', danger: true, okText: 'Remove', message: `On ${t.sites || 'those sites'} the main text will be used again.` });
+        if (!ok) return;
+        s.variants = variants.filter((v) => v.id !== t.id);
+        if (!s.variants.length) delete s.variants;
+        editVariantId = null;
+        touch(s);
+        renderEditor();
+      });
+    }
+
+    // Seasonal
+    const seasonChanged = () => {
+      const f = $('#ed-from').value;
+      const to = $('#ed-to').value;
+      if (f) s.activeFrom = f; else delete s.activeFrom;
+      if (to) s.activeTo = to; else delete s.activeTo;
+      if ($('#ed-yearly').checked && (f || to)) s.activeYearly = true; else delete s.activeYearly;
+      $('#ed-season-status').textContent = seasonText(s);
+      touch(s);
+      renderList();
+    };
+    ['#ed-from', '#ed-to', '#ed-yearly'].forEach((id) => $(id).addEventListener('change', seasonChanged));
+
+    $('#ed-hist').addEventListener('click', () => showHistory(s));
 
     $('#ed-save').addEventListener('click', async () => {
       if (!s.name) { toast('Give the snippet an abbreviation first', 'error'); nameEl.focus(); return; }
@@ -453,15 +557,67 @@
       toast('Snippet deleted');
     });
     validateName(s);
-    renderPreview(s);
+    renderPreview(t);
   }
 
-  function touch(s) {
+  /** Something in the open snippet changed (x: the snippet or one of its site versions). */
+  function touch(x) {
+    const s = editingParent || x;
     s.updated = Date.now();
     scheduleSave();
-    renderPreview(s);
+    renderPreview(editingTarget || x);
     const item = $(`.item[data-id="${CSS.escape(s.id)}"] .prev`);
     if (item) item.textContent = readable(s.body).slice(0, 90);
+  }
+
+  function seasonText(s) {
+    if (!s.activeFrom && !s.activeTo) return 'Always on. Pick dates for something seasonal, like a holiday out-of-office note.';
+    const fmt = (d) => core.formatDate(new Date(d + 'T12:00:00'), s.activeYearly ? 'MMMM D' : 'MMM D, YYYY');
+    const range = s.activeFrom && s.activeTo ? `${fmt(s.activeFrom)} to ${fmt(s.activeTo)}` : s.activeFrom ? `from ${fmt(s.activeFrom)}` : `until ${fmt(s.activeTo)}`;
+    return `Works ${range}${s.activeYearly ? ', every year' : ''}. ${core.isActive(s) ? 'On now.' : 'Off right now.'}`;
+  }
+
+  async function addVariant(s) {
+    const sites = await dialog({
+      title: 'Different text on certain sites', icon: 'globe', okText: 'Add version',
+      message: 'On these sites the abbreviation gives this version instead. It starts as a copy of the main text.',
+      input: { label: 'Sites (separate with commas)', placeholder: 'service-now.com', validate: (v) => !v ? 'Type at least one site, like service-now.com' : null },
+    });
+    if (!sites) return;
+    const v = { id: store.uid(), sites: sites.replace(/https?:\/\//gi, ''), body: s.body };
+    if (s.html) v.html = s.html;
+    s.variants = [...(s.variants || []), v];
+    editVariantId = v.id;
+    touch(s);
+    renderEditor();
+  }
+
+  async function showHistory(s) {
+    const list = await store.snippetHistory(s.id);
+    const lk = core.makeLookup(data.snippets, data.settings.caseSensitive);
+    const pick = await ui.listDialog({
+      title: `History of “${s.name}”`, icon: 'history', actionText: 'Restore',
+      message: 'Earlier versions of this snippet, newest first. One is kept for each few minutes of editing.',
+      empty: 'No earlier versions yet. They appear here after you change the snippet.',
+      items: list.map((h, i) => ({
+        label: core.formatDate(new Date(h.time), 'ddd, MMM D [at] h:mm A'),
+        tag: h.name !== s.name ? 'was ' + h.name : (h.html ? 'Formatted' : ''),
+        sub: core.humanize(h.body, lk).slice(0, 120) || '(empty)',
+        value: i,
+      })),
+    });
+    if (pick === null) return;
+    const h = list[pick];
+    await flush('Before restoring a version of ' + s.name);
+    s.body = h.body;
+    if (h.html) s.html = h.html; else delete s.html;
+    if (h.variants && h.variants.length) s.variants = h.variants; else delete s.variants;
+    if (h.name && !data.snippets.some((x) => x.id !== s.id && x.name === h.name)) s.name = h.name;
+    editVariantId = null;
+    await flush();
+    renderList();
+    renderEditor();
+    toast('Version restored');
   }
 
   /** Snippet text for lists: dates shown as they'd come out today, other macros in plain words. */
@@ -480,7 +636,7 @@
           message: 'Fonts, colors, bold, links and pictures are removed. The words stay. You can undo this from Backup & restore → Earlier versions.',
         });
         if (!ok) return;
-        await flush('Before removing formatting from ' + s.name);
+        await flush('Before removing formatting from ' + (editingParent || s).name);
       }
       s.body = rich.htmlToText(s.html);
       delete s.html;
@@ -812,21 +968,135 @@
       if (macro) target.insert(macro);
       return;
     }
+    if (tool.insert === 'fillin') {
+      const r = await fillInDialog();
+      if (r) target.insert(r.text, r.select);
+      return;
+    }
+    if (tool.insert === 'me') {
+      const me = data.settings.me || {};
+      const keys = [...ME_FIELDS.map((f) => f.key), ...Object.keys(me).filter((k) => !ME_FIELDS.some((f) => f.key === k))];
+      const key = await ui.listDialog({
+        title: 'Add from My info', icon: 'user',
+        message: 'Your details from Settings → My info. Change them there once and every snippet updates.',
+        items: keys.map((k) => ({ label: (ME_FIELDS.find((f) => f.key === k) || { label: k }).label, sub: me[k] || 'Not filled in yet', value: k })),
+        footer: { text: 'Edit My info', value: '\u0000edit' },
+      });
+      if (key === '\u0000edit') { showView('settings'); $('#me-card').scrollIntoView({ behavior: 'smooth' }); return; }
+      if (key) target.insert(`[[%me(${key})]]`);
+      return;
+    }
     let text = tool.insert;
     if (text === null) {
-      const others = data.snippets.filter((x) => x.id !== selectedId).map((x) => x.name);
-      const name = await dialog({
-        title: 'Embed a snippet', icon: 'snippets', okText: 'Insert',
-        message: others.length ? 'Its text is put in when this snippet expands. Available: ' + others.slice(0, 12).join(', ') + (others.length > 12 ? '…' : '') : 'You don\'t have other snippets yet.',
-        input: {
-          label: 'Abbreviation of the snippet to embed', value: others[0] || '',
-          validate: (v) => !v ? 'Type an abbreviation.' : (!data.snippets.some((x) => x.name === v) ? 'No snippet has that abbreviation.' : null),
-        },
+      const lk = core.makeLookup(data.snippets, data.settings.caseSensitive);
+      const name = await ui.listDialog({
+        title: 'Embed a snippet', icon: 'snippets',
+        message: 'Its text is put in when this snippet expands.',
+        empty: 'You don\'t have other snippets yet.',
+        items: data.snippets.filter((x) => x.id !== selectedId).sort((x, y) => x.name.localeCompare(y.name))
+          .map((x) => ({ label: x.name, mono: true, sub: core.humanize(x.body, lk).slice(0, 90), value: x.name })),
       });
       if (!name) return;
       text = `[[=${name}]]`;
     }
     target.insert(text, tool.select);
+  }
+
+  const ME_FIELDS = [
+    { key: 'name', label: 'Full name', ph: 'Adam Glassner' },
+    { key: 'first', label: 'First name', ph: 'Adam' },
+    { key: 'last', label: 'Last name', ph: 'Glassner' },
+    { key: 'title', label: 'Job title', ph: 'Service Desk Analyst' },
+    { key: 'email', label: 'Email', ph: 'adam@example.com' },
+    { key: 'phone', label: 'Phone', ph: '(555) 010-0100' },
+    { key: 'team', label: 'Team', ph: 'Service Desk' },
+    { key: 'company', label: 'Company', ph: 'Bytehawk Studio' },
+  ];
+
+  /** Builds a fill-in question. Resolves with { text, select } to insert, or null. */
+  function fillInDialog() {
+    return new Promise((resolve) => {
+      const KINDS = [
+        { v: 'input', label: 'Text box', tip: 'A short answer, like a ticket number or a name' },
+        { v: 'paragraph', label: 'Paragraph', tip: 'A longer answer over several lines' },
+        { v: 'choice', label: 'Dropdown', tip: 'Pick one from a list, like Low / Medium / High' },
+        { v: 'check', label: 'Checkbox', tip: 'Tick to add some words, like (urgent)' },
+        { v: 'section', label: 'Optional section', tip: 'A part of the snippet that only appears when a box is ticked' },
+      ];
+      const back = document.createElement('div');
+      back.className = 'dlg-backdrop';
+      back.innerHTML = `
+        <div class="dlg fill-dlg" role="dialog" aria-modal="true">
+          <div class="dlg-body">
+            <div class="dlg-icon">${icon('form')}</div>
+            <div style="flex:1;min-width:0">
+              <h3>Add a fill-in field</h3>
+              <p>When the snippet expands, SnipHawk asks you this first and puts your answer in.</p>
+              <div class="fk" id="fk">${KINDS.map((k, i) => `<button class="${i === 0 ? 'on' : ''}" data-k="${k.v}" title="${esc(k.tip)}">${esc(k.label)}</button>`).join('')}</div>
+              <p class="hint" id="fk-tip">${esc(KINDS[0].tip)}</p>
+              <label class="field"><span id="fl-label">Question</span><input class="input" id="f-label" placeholder="e.g. Ticket number"></label>
+              <label class="field" id="w-def"><span>Answer already filled in (optional)</span><input class="input" id="f-def"></label>
+              <label class="field" id="w-opts" hidden><span>Choices, one per line (the first is picked to start)</span><textarea class="input" id="f-opts" rows="4" placeholder="Low&#10;Medium&#10;High"></textarea></label>
+              <label class="field" id="w-text" hidden><span>Words added when ticked</span><input class="input" id="f-text" placeholder=" (urgent)"></label>
+              <div class="dd-result"><span>This goes in your snippet</span><code id="f-code"></code></div>
+            </div>
+          </div>
+          <div class="dlg-actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="ok">Add</button></div>
+        </div>`;
+      document.body.appendChild(back);
+      const q = (x) => back.querySelector(x);
+      let kind = 'input';
+      const clean = (v) => v.replace(/[|()\[\]]/g, '').trim();
+      const build = () => {
+        const label = clean(q('#f-label').value) || 'Question';
+        if (kind === 'input' || kind === 'paragraph') {
+          const d = clean(q('#f-def').value);
+          return { text: `[[%${kind}(${label}${d ? '|' + d : ''})]]` };
+        }
+        if (kind === 'choice') {
+          const opts = q('#f-opts').value.split(/\n|,/).map(clean).filter(Boolean);
+          return { text: `[[%choice(${label}|${(opts.length ? opts : ['Option 1', 'Option 2']).join('|')})]]` };
+        }
+        if (kind === 'check') {
+          const t = q('#f-text').value.replace(/[|()\[\]]/g, '');
+          return { text: `[[%check(${label}|${t || ' (' + label.toLowerCase() + ')'})]]` };
+        }
+        const open = `[[%if(${label})]]`;
+        const inner = 'Text shown when “' + label + '” is ticked';
+        return { text: open + inner + '[[%endif]]', select: [open.length, open.length + inner.length] };
+      };
+      const update = () => {
+        q('#w-def').hidden = !(kind === 'input' || kind === 'paragraph');
+        q('#w-opts').hidden = kind !== 'choice';
+        q('#w-text').hidden = kind !== 'check';
+        q('#fl-label').textContent = kind === 'section' ? 'Checkbox it depends on' : kind === 'check' ? 'Checkbox label' : 'Question';
+        q('#fk-tip').textContent = KINDS.find((k) => k.v === kind).tip;
+        q('#f-code').textContent = build().text;
+      };
+      q('#fk').addEventListener('click', (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        kind = b.dataset.k;
+        back.querySelectorAll('#fk button').forEach((x) => x.classList.toggle('on', x === b));
+        update();
+      });
+      back.addEventListener('input', update);
+      const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      const ok = () => {
+        if (!clean(q('#f-label').value)) { q('#f-label').classList.add('invalid'); q('#f-label').focus(); return; }
+        close(build());
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(null); }
+        if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); ok(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      back.addEventListener('mousedown', (e) => { if (e.target === back) close(null); });
+      q('[data-a=no]').addEventListener('click', () => close(null));
+      q('[data-a=ok]').addEventListener('click', ok);
+      update();
+      setTimeout(() => q('#f-label').focus(), 0);
+    });
   }
 
   let currentTarget = null;
@@ -861,6 +1131,12 @@
       getSnippet: core.makeLookup(data.snippets, data.settings.caseSensitive),
       getClipboard: realClipboard ? () => navigator.clipboard.readText().catch(() => '') : async () => '\u0001clipboard\u0001',
       fieldPreview: (label, mods) => '\u0001field:' + label + (mods.length ? ', ' + mods.join(', ') + ' word' : '') + '\u0001',
+      me: data.settings.me || {},
+      ...(realClipboard ? {} : {
+        mePreview: (key) => '\u0001me:' + key + '\u0001',
+        formPreview: (label, type, args) => '\u0001form:' + (type === 'check' ? (args[0] || '').trim() + ' (if ' + label + ' is ticked)' : label + (type === 'choice' ? ': ' + args.filter(Boolean).join(' / ') : '')) + '\u0001',
+        previewAll: true,
+      }),
       url: 'https://example.com/page?id=42',
       title: 'Example page',
     };
@@ -878,6 +1154,8 @@
           .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
           .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
         .replace(/\u0001field:([^\u0001]*)\u0001/g, '<mark title="Filled in from the form">($1)</mark>')
+        .replace(/\u0001me:([^\u0001]*)\u0001/g, '<mark title="Fill this in at Settings → My info">(my $1)</mark>')
+        .replace(/\u0001form:([^\u0001]*)\u0001/g, '<mark class="ask" title="Asked when the snippet expands">[$1]</mark>')
         .split(core.TAB_MARK).join('<mark title="Continues in the next text box">→ next field</mark>')
           .split(core.CARET_MARK).join('<mark title="Cursor">|</mark>'));
     } else {
@@ -889,6 +1167,8 @@
         .replace(/%([A-Za-z][\w-]{0,40})%/g, '<mark>%$1%</mark>')
         .replace(/\u0001clipboard\u0001/g, '<mark>(clipboard)</mark>')
         .replace(/\u0001field:([^\u0001]*)\u0001/g, '<mark title="Filled in from the form">($1)</mark>')
+        .replace(/\u0001me:([^\u0001]*)\u0001/g, '<mark title="Fill this in at Settings → My info">(my $1)</mark>')
+        .replace(/\u0001form:([^\u0001]*)\u0001/g, '<mark class="ask" title="Asked when the snippet expands">[$1]</mark>')
         .split(core.TAB_MARK).join('<mark title="Continues in the next text box">→ next field</mark>')
         .replace('\u0002', '<mark title="Cursor">|</mark>');
     }
@@ -1125,6 +1405,84 @@
 
   function bindSettings() {
     $('#set-hotkey').addEventListener('change', (e) => { data.settings.hotkey = e.target.value; flush(); renderSide(); });
+    // My info
+    $('#me-grid').innerHTML = ME_FIELDS.map((f) => `<label class="field"><span>${esc(f.label)}</span><input class="input" data-me="${f.key}" placeholder="${esc(f.ph)}"></label>`).join('');
+    $('#me-grid').addEventListener('input', (e) => {
+      const k = e.target.dataset.me;
+      if (!k) return;
+      data.settings.me = { ...(data.settings.me || {}), [k]: e.target.value };
+      if (!e.target.value) delete data.settings.me[k];
+      // First/last name follow the full name until you change them yourself.
+      if (k === 'name') {
+        const parts = e.target.value.trim().split(/\s+/);
+        ['first', 'last'].forEach((kk, i) => {
+          const inp = $(`#me-grid [data-me="${kk}"]`);
+          if (inp.dataset.auto !== 'no') {
+            const v = i === 0 ? parts[0] || '' : (parts.length > 1 ? parts[parts.length - 1] : '');
+            inp.value = v;
+            if (v) data.settings.me[kk] = v; else delete data.settings.me[kk];
+          }
+        });
+      } else if (k === 'first' || k === 'last') e.target.dataset.auto = 'no';
+      scheduleSave();
+    });
+    $('#me-custom').addEventListener('input', (e) => {
+      const row = e.target.closest('.me-row');
+      if (!row) return;
+      const oldKey = row.dataset.key;
+      const key = core.meKey($('.me-k', row).value);
+      const val = $('.me-v', row).value;
+      const me = { ...(data.settings.me || {}) };
+      if (oldKey) delete me[oldKey];
+      if (key) { me[key] = val; row.dataset.key = key; }
+      data.settings.me = me;
+      scheduleSave();
+    });
+    $('#me-custom').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-del]');
+      if (!b) return;
+      const row = b.closest('.me-row');
+      if (row.dataset.key) delete data.settings.me[row.dataset.key];
+      row.remove();
+      scheduleSave();
+    });
+    $('#me-add').addEventListener('click', () => {
+      $('#me-custom').insertAdjacentHTML('beforeend', meRow('', ''));
+      $('#me-custom .me-row:last-child .me-k').focus();
+    });
+
+    // Typing helpers
+    $('#set-undo').addEventListener('change', (e) => { data.settings.undoExpand = e.target.checked; flush(); });
+    $('#set-hints').addEventListener('change', (e) => { data.settings.inlineHints = e.target.checked; flush(); });
+    $('#set-typos').addEventListener('change', (e) => { data.settings.autocorrect = e.target.checked; flush(); renderSettings(); });
+    $('#set-builtin').addEventListener('change', (e) => { data.settings.builtInTypos = e.target.checked; flush(); });
+    $('#set-sugg').addEventListener('change', (e) => { data.settings.suggestions = e.target.checked; flush(); });
+    $('#typo-add').addEventListener('click', () => {
+      const w = $('#typo-wrong').value.trim();
+      const r = $('#typo-right').value.trim();
+      if (!w || !r || /\s/.test(w)) { toast('Type a one-word typo and its fix', 'error'); return; }
+      data.settings.typos = [...(data.settings.typos || []).filter(([x]) => x.toLowerCase() !== w.toLowerCase()), [w, r]];
+      $('#typo-wrong').value = '';
+      $('#typo-right').value = '';
+      flush();
+      renderSettings();
+    });
+    $('#typos').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-i]');
+      if (!b) return;
+      data.settings.typos.splice(+b.dataset.i, 1);
+      flush();
+      renderSettings();
+    });
+    $('#forget-noticed').addEventListener('click', async () => {
+      const ok = await dialog({ title: 'Forget what SnipHawk noticed?', icon: 'spark', okText: 'Forget', message: 'Clears the sentences it counted and its current suggestions. Your snippets and usage counts stay.' });
+      if (!ok) return;
+      await store.clearNoticed();
+      chrome.runtime.sendMessage({ type: 'suggestionsSeen' });
+      toast('Cleared');
+      renderInsights();
+    });
+
     $('#set-picker').addEventListener('change', (e) => {
       if (e.target.value && e.target.value === data.settings.hotkey) toast('That is also your expansion hotkey: the picker opens when there is no abbreviation before the cursor.');
       data.settings.pickerHotkey = e.target.value;
@@ -1199,6 +1557,22 @@
   async function renderSettings() {
     const st = data.settings;
     $('#set-hotkey').value = st.hotkey;
+    const me = st.me || {};
+    $$('#me-grid [data-me]').forEach((inp) => { if (document.activeElement !== inp) inp.value = me[inp.dataset.me] || ''; });
+    if (!$('#me-custom').contains(document.activeElement)) {
+      $('#me-custom').innerHTML = Object.keys(me).filter((k) => !ME_FIELDS.some((f) => f.key === k)).map((k) => meRow(k, me[k])).join('');
+    }
+    $('#set-undo').checked = st.undoExpand !== false;
+    $('#set-hints').checked = st.inlineHints !== false;
+    $('#set-typos').checked = st.autocorrect !== false;
+    $('#set-builtin').checked = st.builtInTypos !== false;
+    $('#set-sugg').checked = st.suggestions !== false;
+    $('#typo-sub').hidden = st.autocorrect === false;
+    $('#typo-own').hidden = st.autocorrect === false;
+    $('#typo-count').textContent = Object.keys(core.TYPOS).length + ' common typos and missing apostrophes (dont → don\'t).';
+    $('#typos').innerHTML = (st.typos || []).map(([w, r], i) =>
+      `<span class="pair">${esc(w)} → ${esc(r)}<button data-i="${i}" title="Remove">${icon('x')}</button></span>`).join('') ||
+      '<span class="hint">None yet.</span>';
     $('#set-picker').value = st.pickerHotkey || '';
     $('#set-case').checked = st.caseSensitive;
     $('#set-math').checked = st.math;
@@ -1265,12 +1639,30 @@
       toast('Backup downloaded');
     });
     $('#import').addEventListener('click', () => $('#import-file').click());
+    $('#import-pack').addEventListener('click', () => $('#import-file').click());
+    $('#stats-reset').addEventListener('click', async () => {
+      const ok = await dialog({ title: 'Reset the counts?', danger: true, okText: 'Reset', message: 'Usage counts and time saved start again from zero. Your snippets aren\'t touched.' });
+      if (!ok) return;
+      await store.resetStats();
+      renderInsights();
+      toast('Counts reset');
+    });
     $('#import-file').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       e.target.value = '';
       if (!file) return;
+      const raw = await file.text();
+      try {
+        const j = JSON.parse(raw);
+        if (j && j.type === 'sniphawk-pack') { await importPack(j); return; }
+      } catch (err) {
+        if (!/^Unexpected|JSON/.test(err.message)) {
+          dialog({ title: 'That pack can\'t be added', danger: true, message: err.message, buttons: [{ text: 'OK', value: true, primary: true }] });
+          return;
+        }
+      }
       let parsed;
-      try { parsed = parseBackup(await file.text()); } catch (err) {
+      try { parsed = parseBackup(raw); } catch (err) {
         dialog({ title: 'That file can\'t be restored', danger: true, message: err.message, buttons: [{ text: 'OK', value: true, primary: true }] });
         return;
       }
@@ -1397,6 +1789,207 @@
 
   /* ---------------------------------------------------------------- help */
 
+  function meRow(k, v) {
+    return `<div class="me-row" data-key="${esc(k)}"><input class="input me-k" placeholder="Name, e.g. extension" value="${esc(k)}">
+      <input class="input me-v" placeholder="Value" value="${esc(v)}"><button class="btn sm icon ghost" data-del title="Remove">${icon('x')}</button></div>`;
+  }
+
+  /* ------------------------------------------------------------ insights */
+
+  const CHARS_PER_MIN = 200; // about 40 words a minute
+  function timeText(chars) {
+    const min = chars / CHARS_PER_MIN;
+    if (min < 1) return Math.round(min * 60) + ' sec';
+    if (min < 90) return Math.round(min) + ' min';
+    const h = min / 60;
+    return (h < 10 ? h.toFixed(1) : Math.round(h)) + ' hr';
+  }
+  function agoText(t) {
+    if (!t) return 'never';
+    const d = Math.floor((Date.now() - t) / 86400000);
+    return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago';
+  }
+
+  async function renderInsights() {
+    const st = await store.stats();
+    const sugg = await store.suggestions();
+    const byId = new Map(data.snippets.map((x) => [x.id, x]));
+    const rows = Object.entries(st.snippets || {}).filter(([id]) => byId.has(id)).map(([id, v]) => ({ s: byId.get(id), ...v }));
+    const totalSaved = rows.reduce((a, r) => a + r.saved, 0);
+    const totalUses = rows.reduce((a, r) => a + r.uses, 0);
+    const days = st.days || {};
+    const dayKey = (d) => core.formatDate(d, 'YYYY-MM-DD');
+    const last30 = [];
+    for (let i = 29; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); const k = dayKey(d); last30.push({ d, ...(days[k] || { uses: 0, saved: 0 }) }); }
+    const week = last30.slice(-7).reduce((a, x) => ({ uses: a.uses + x.uses, saved: a.saved + x.saved }), { uses: 0, saved: 0 });
+    const max = Math.max(1, ...last30.map((x) => x.saved));
+    const W = 620; const H = 120; const bw = W / 30;
+    const bars = last30.map((x, i) => {
+      const h = Math.max(x.saved ? 3 : 0, (x.saved / max) * (H - 20));
+      return `<rect x="${(i * bw + 2).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${(bw - 4).toFixed(1)}" height="${h.toFixed(1)}" rx="3"><title>${esc(core.formatDate(x.d, 'ddd, MMM D'))}: ${x.uses} snippets, ${timeText(x.saved)} saved</title></rect>`;
+    }).join('');
+    const top = rows.sort((a, b) => b.uses - a.uses).slice(0, 10);
+    const now = Date.now();
+    const quiet = data.snippets.filter((x) => { const r = (st.snippets || {})[x.id]; return !r || now - r.last > 60 * 86400000; }).slice(0, 12);
+    const lk = core.makeLookup(data.snippets, data.settings.caseSensitive);
+    const since = st.since ? core.formatDate(new Date(st.since), 'MMMM D, YYYY') : '';
+
+    $('#insights').innerHTML = `
+      <div class="stat-tiles">
+        <div class="stat"><span>Time saved</span><b>${timeText(totalSaved)}</b><small>${since ? 'since ' + esc(since) : 'so far'}</small></div>
+        <div class="stat"><span>This week</span><b>${timeText(week.saved)}</b><small>${week.uses} snippet${week.uses === 1 ? '' : 's'} used</small></div>
+        <div class="stat"><span>Snippets used</span><b>${totalUses.toLocaleString()}</b><small>${totalSaved.toLocaleString()} keystrokes saved</small></div>
+        <div class="stat"><span>Typos fixed</span><b>${(st.typos || 0).toLocaleString()}</b><small>${data.settings.autocorrect === false ? 'Typo fixer is off' : 'as you typed'}</small></div>
+      </div>
+      <div class="card"><h2>${icon('chart')}Time saved, last 30 days</h2>
+        <svg class="bars" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Time saved per day">${bars}</svg>
+        <div class="bars-axis"><span>${esc(core.formatDate(last30[0].d, 'MMM D'))}</span><span>Today</span></div>
+      </div>
+      ${sugg.length ? `<div class="card"><h2>${icon('spark')}Suggested snippets</h2>
+        <p class="hint" style="margin-top:-4px">Sentences you've typed several times. Make one a snippet and type it in a keystroke next time.</p>
+        <div class="sugg">${sugg.map((x) => `<div class="sugg-item" data-h="${esc(x.hash)}">
+          <div class="sugg-text">“${esc(x.text)}”<small>Typed ${x.count} times · last ${agoText(x.last)}</small></div>
+          <button class="btn sm primary" data-act="make">${icon('plus')}Make a snippet</button>
+          <button class="btn sm ghost" data-act="dismiss">Not useful</button></div>`).join('')}</div></div>` :
+        `<div class="card"><h2>${icon('spark')}Suggested snippets</h2><p class="hint">${data.settings.suggestions === false ? 'Smart suggestions are off (Settings → Typing helpers).' : 'Nothing yet. When you type the same sentence a few times, it shows up here.'}</p></div>`}
+      <div class="ins-grid">
+        <div class="card"><h2>${icon('snippets')}Most used</h2>
+          ${top.length ? `<table class="tbl"><tr><th>Snippet</th><th>Used</th><th>Saved</th><th>Last</th></tr>${top.map((r) => `<tr data-open="${esc(r.s.id)}"><td><code>${esc(r.s.name)}</code></td><td>${r.uses}</td><td>${timeText(r.saved)}</td><td>${agoText(r.last)}</td></tr>`).join('')}</table>` : '<p class="hint">Use a snippet and it shows up here.</p>'}
+        </div>
+        <div class="card"><h2>${icon('history')}Not used lately</h2>
+          <p class="hint" style="margin-top:-4px">Not used in 60 days, or never. Worth a tidy-up?</p>
+          ${quiet.length ? `<div class="quiet">${quiet.map((x) => `<button class="quiet-item" data-open="${esc(x.id)}"><code>${esc(x.name)}</code><span>${esc(core.humanize(x.body, lk).slice(0, 60))}</span><small>${agoText(((st.snippets || {})[x.id] || {}).last)}</small></button>`).join('')}</div>` : '<p class="hint">Every snippet has been used recently.</p>'}
+        </div>
+      </div>`;
+
+    $$('#insights [data-open]').forEach((el) => el.addEventListener('click', () => {
+      selectedId = el.dataset.open;
+      folderFilter = 'all';
+      showView('snippets');
+      renderFolders(); renderList(); renderEditor();
+    }));
+    $$('#insights .sugg-item').forEach((row) => {
+      const h = row.dataset.h;
+      const item = sugg.find((x) => x.hash === h);
+      row.querySelector('[data-act=make]').addEventListener('click', async () => {
+        await store.dismissSuggestion(h);
+        await newSnippet(item.text);
+        toast('Now give it a short abbreviation');
+      });
+      row.querySelector('[data-act=dismiss]').addEventListener('click', async () => {
+        await store.dismissSuggestion(h);
+        renderInsights();
+      });
+    });
+    chrome.runtime.sendMessage({ type: 'suggestionsSeen' }, () => void chrome.runtime.lastError);
+    $('#nav-sugg').hidden = true;
+  }
+
+  async function updateNavSuggestions() {
+    const sugg = await store.suggestions();
+    const n = sugg.filter((x) => !x.seen).length;
+    $('#nav-sugg').hidden = !n;
+    $('#nav-sugg').textContent = n;
+  }
+
+  /* --------------------------------------------------------------- packs */
+
+  const packSig = (x) => core.hash(JSON.stringify([x.name, x.body, x.html || '', x.variants || []]));
+
+  async function exportPack(folderId) {
+    const f = data.folders.find((x) => x.id === folderId);
+    const list = data.snippets.filter((x) => x.folderId === folderId);
+    if (!list.length) { toast('That folder is empty', 'error'); return; }
+    const mine = f.pack && f.pack.mine;
+    const name = await dialog({
+      title: `Share “${f.name}” as a pack`, icon: 'package', okText: 'Download pack',
+      message: `${list.length} snippet${list.length === 1 ? '' : 's'}. Send the file to teammates; they add it in Backup & restore → Add a snippet pack. Share it again after changes and their copies update, keeping anything they changed themselves.${mine ? ` This will be version ${(f.pack.version || 1) + 1}.` : ''}`,
+      input: { label: 'Pack name', value: f.pack ? f.pack.name : f.name, validate: (v) => !v ? 'Give the pack a name.' : null },
+    });
+    if (!name) return;
+    const pack = {
+      id: f.pack && f.pack.id ? f.pack.id : 'pk_' + store.uid(),
+      name,
+      version: mine ? (f.pack.version || 1) + 1 : (f.pack && f.pack.version ? f.pack.version + 1 : 1),
+      author: (data.settings.me || {}).name || '',
+      updated: new Date().toISOString(),
+    };
+    f.pack = { ...pack, mine: true };
+    await flush();
+    const file = {
+      app: 'SnipHawk', type: 'sniphawk-pack', pack,
+      snippets: list.map((x) => {
+        const o = { key: x.pack && x.pack.key ? x.pack.key : x.id, name: x.name, body: x.body };
+        if (x.html) o.html = x.html;
+        if (x.variants) o.variants = x.variants;
+        if (x.activeFrom) o.activeFrom = x.activeFrom;
+        if (x.activeTo) o.activeTo = x.activeTo;
+        if (x.activeYearly) o.activeYearly = true;
+        return o;
+      }),
+    };
+    const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${name.replace(/[\\/:*?"<>|]+/g, '-')} (SnipHawk pack v${pack.version}).json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    renderFolders();
+    toast(`Pack v${pack.version} downloaded`);
+  }
+
+  async function importPack(file) {
+    const p = file.pack || {};
+    if (!p.id || !Array.isArray(file.snippets)) throw new Error('This pack file is incomplete.');
+    let folder = data.folders.find((x) => x.pack && x.pack.id === p.id);
+    const isUpdate = !!folder;
+    if (folder && folder.pack.version >= p.version && !folder.pack.mine) {
+      const again = await dialog({ title: 'You already have this version', icon: 'package', okText: 'Add again anyway', message: `“${p.name}” version ${folder.pack.version} is already added.` });
+      if (!again) return;
+    }
+    if (!folder) {
+      folder = { id: 'f_' + store.uid(), name: p.name || 'Snippet pack' };
+      data.folders.push(folder);
+    }
+    folder.pack = { id: p.id, name: p.name, version: p.version || 1, author: p.author || '', updated: p.updated || '', mine: !!(folder.pack && folder.pack.mine) };
+    let added = 0, updated = 0, kept = 0;
+    const clashes = [];
+    for (const ps of file.snippets) {
+      if (!ps || typeof ps.name !== 'string') continue;
+      const incoming = store.normalize({ snippets: [ps] }).snippets[0];
+      delete incoming.id;
+      const sig = packSig(incoming);
+      const existing = data.snippets.find((x) => x.pack && x.pack.id === p.id && x.pack.key === ps.key);
+      if (!existing) {
+        if (data.snippets.some((x) => x.name.toLowerCase() === incoming.name.toLowerCase())) clashes.push(incoming.name);
+        data.snippets.push({ ...incoming, id: store.uid(), folderId: folder.id, updated: Date.now(), pack: { id: p.id, key: ps.key, base: sig } });
+        added++;
+      } else if (packSig(existing) === existing.pack.base) {
+        if (existing.pack.base !== sig) {
+          Object.assign(existing, { name: incoming.name, body: incoming.body, updated: Date.now() });
+          ['html', 'variants', 'activeFrom', 'activeTo', 'activeYearly'].forEach((k) => { if (incoming[k] !== undefined) existing[k] = incoming[k]; else delete existing[k]; });
+          existing.pack = { ...existing.pack, base: sig };
+          updated++;
+        }
+      } else {
+        kept++;
+      }
+    }
+    await flush(`Before adding pack ${p.name}`);
+    folderFilter = folder.id;
+    renderAll();
+    showView('snippets');
+    const parts = [];
+    if (added) parts.push(`${added} added`);
+    if (updated) parts.push(`${updated} updated`);
+    if (kept) parts.push(`${kept} kept as you changed them`);
+    dialog({
+      title: `${isUpdate ? 'Updated' : 'Added'} “${p.name}” v${p.version || 1}`, icon: 'package',
+      message: (parts.join(', ') || 'Nothing changed') + '.' + (clashes.length ? ` Heads up: you already had snippets named ${clashes.slice(0, 5).join(', ')}, so only one of each will expand.` : ''),
+      buttons: [{ text: 'OK', value: true, primary: true }],
+    });
+  }
+
   /** A folder of ready-made ServiceNow snippets to start from. */
   async function addServiceNowStarter() {
     let folder = data.folders.find((f) => f.name === 'ServiceNow');
@@ -1440,6 +2033,22 @@
         </table>
         <p style="margin-top:12px">Work notes and comments are plain text, so formatted snippets go in as words there. Email and knowledge articles keep the formatting.</p>
         <button class="btn" id="sn-starter">${icon('plus')}Add ServiceNow starter snippets</button></div>
+      <div class="card"><h2>${icon('form')}Fill-in forms</h2>
+        <p>A snippet can ask questions before it goes in. Use <b>Fill-in field</b> in the editor, or write them yourself:</p>
+        <table>
+          ${row('[[%input(Ticket number)]]', 'A text box. Add a starting answer: <code>[[%input(Name|there)]]</code>')}
+          ${row('[[%paragraph(Details)]]', 'A bigger box for several lines')}
+          ${row('[[%choice(Priority|Low|Medium|High)]]', 'A dropdown; the first choice is picked to start')}
+          ${row('[[%check(Urgent| (urgent))]]', 'A checkbox that adds the words after | when ticked')}
+          ${row('[[%if(Urgent)]]…[[%endif]]', 'A section that only appears when the Urgent box is ticked. Also <code>[[%if(Priority=High)]]</code>, and <code>[[%else]]</code> for the other case')}
+        </table>
+        <p style="margin-top:10px">Using the same question twice fills in the same answer in both places. Ctrl+Enter inserts, Esc cancels and leaves your abbreviation.</p></div>
+      <div class="card"><h2>${icon('wand')}Typing helpers</h2>
+        <p><b>Undo:</b> press Backspace right after a snippet expands to get your abbreviation back. <b>Suggestions:</b> start typing an abbreviation and matching snippets show under the cursor; Tab takes the first. <b>Typo fixer:</b> common typos are fixed when you finish a word, plus your own list. <b>Tips:</b> if you type out a snippet's text by hand, SnipHawk reminds you of its abbreviation. All of these can be switched off in Settings.</p></div>
+      <div class="card"><h2>${icon('globe')}Site versions and seasonal snippets</h2>
+        <p>Under the editor, <b>Add a site version</b> gives an abbreviation different text on certain sites. <b>Only works between dates</b> turns a snippet on just for a while, optionally every year, like a holiday out-of-office note. <b>History</b> shows earlier versions of a snippet so you can bring one back.</p></div>
+      <div class="card"><h2>${icon('package')}Sharing snippet packs</h2>
+        <p>Hover a folder and click ${icon('share')} to download it as a pack file. Teammates add it in <b>Backup &amp; restore → Add a snippet pack</b>. When you share an updated pack, their copies update too, except snippets they've changed themselves. Snippets that use <code>[[%me(…)]]</code> fill in each person's own details.</p></div>
       <div class="card"><h2>${icon('edit')}Formatted text</h2>
         <p>Switch a snippet to <b>Formatted text</b> to give it fonts, sizes, colors, bold, links, pictures, lists and alignment, like an email signature. Pasting from Outlook, Word or Gmail keeps the look, and <b>HTML</b> lets you edit the code directly.</p>
         <p>In Gmail, Outlook on the web and other places that allow formatting, it goes in exactly as designed. In plain text boxes you get the words only.</p></div>
@@ -1461,6 +2070,9 @@
         ${row('[[%u(host)]]', 'Part of the address: host, path, q (query string), hash, protocol, origin, or param:name for one value')}
         ${row('[[%title]]  [[%domain]]', 'The current page\'s title and domain')}
         ${row('[[ 2*21 =]]', 'Math, worked out when the snippet expands')}
+        ${row('[[%greeting]]', 'Good morning, Good afternoon or Good evening, by the time of day')}
+        ${row('[[%me(phone)]]', 'Your details from Settings → My info: name, first, last, title, email, phone, team, company, or your own. Add <code>|first</code> etc. for part of it')}
+        ${row('[[%pick]]A[[%or]]B[[%endpick]]', 'Picks one wording at random (Mix it up)')}
       </table></div>
       <div class="card"><h2>${icon('calendar')}Date and time tokens</h2><table>
         <tr><th>Token</th><th>Example</th></tr>

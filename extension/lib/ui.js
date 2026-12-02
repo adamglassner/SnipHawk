@@ -38,6 +38,17 @@
     external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/>',
     keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
     restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+    form: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/><path d="M15 16l2 2 3-3"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    shuffle: '<path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+    spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 17l.8 2.2L22 20l-2.2.8L19 23l-.8-2.2L16 20l2.2-.8z"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+    package: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
+    more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+    wand: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8l1.4 1.4M17.8 6.2l1.4-1.4M12.2 6.2l-1.4-1.4"/><path d="M3 21l9-9"/>',
   };
 
   function icon(name, cls = '') {
@@ -114,6 +125,65 @@
     });
   }
 
+  /**
+   * A list to pick from. items: [{ label, sub, value, mono, tag }]. Resolves with the value, or null.
+   * opts: { title, icon, message, empty, actionText (button on each row), footer: { text, value } }
+   */
+  function listDialog(opts) {
+    return new Promise((resolve) => {
+      const back = document.createElement('div');
+      back.className = 'dlg-backdrop';
+      const many = opts.items.length > 7;
+      back.innerHTML = `
+        <div class="dlg list-dlg" role="dialog" aria-modal="true">
+          <div class="dlg-body">
+            <div class="dlg-icon">${icon(opts.icon || 'info')}</div>
+            <div style="flex:1;min-width:0">
+              <h3>${esc(opts.title || '')}</h3>
+              ${opts.message ? `<p>${esc(opts.message)}</p>` : ''}
+              ${many ? '<input class="input ld-search" placeholder="Search">' : ''}
+              <div class="ld-list"></div>
+            </div>
+          </div>
+          <div class="dlg-actions">
+            ${opts.footer ? `<button class="btn ld-foot" style="margin-right:auto">${esc(opts.footer.text)}</button>` : ''}
+            <button class="btn ld-cancel">Cancel</button>
+          </div>
+        </div>`;
+      document.body.appendChild(back);
+      const list = back.querySelector('.ld-list');
+      const render = (q = '') => {
+        const ql = q.trim().toLowerCase();
+        const items = opts.items.map((it, i) => ({ it, i })).filter(({ it }) => !ql || (it.label + ' ' + (it.sub || '')).toLowerCase().includes(ql));
+        list.innerHTML = items.length ? items.map(({ it, i }) => `
+          <button class="ld-item" data-i="${i}">
+            <span class="ld-text"><span class="ld-label ${it.mono ? 'mono' : ''}">${esc(it.label)}${it.tag ? `<span class="ld-tag">${esc(it.tag)}</span>` : ''}</span>
+            ${it.sub ? `<span class="ld-sub">${esc(it.sub)}</span>` : ''}</span>
+            ${opts.actionText ? `<span class="ld-act">${esc(opts.actionText)}</span>` : ''}
+          </button>`).join('') : `<div class="ld-empty">${esc(opts.empty || 'Nothing here yet.')}</div>`;
+      };
+      render();
+      const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      list.addEventListener('click', (e) => { const b = e.target.closest('.ld-item'); if (b) close(opts.items[+b.dataset.i].value); });
+      back.querySelector('.ld-cancel').addEventListener('click', () => close(null));
+      const foot = back.querySelector('.ld-foot');
+      if (foot) foot.addEventListener('click', () => close(opts.footer.value));
+      const search = back.querySelector('.ld-search');
+      if (search) search.addEventListener('input', () => render(search.value));
+      back.addEventListener('mousedown', (e) => { if (e.target === back) close(null); });
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(null); }
+        if (e.key === 'Enter' && search && document.activeElement === search) {
+          e.preventDefault();
+          const first = list.querySelector('.ld-item');
+          if (first) close(opts.items[+first.dataset.i].value);
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(() => (search || list.querySelector('.ld-item') || back.querySelector('.ld-cancel')).focus(), 0);
+    });
+  }
+
   function toast(text, kind = 'ok') {
     let host = document.querySelector('.toasts');
     if (!host) { host = document.createElement('div'); host.className = 'toasts'; document.body.appendChild(host); }
@@ -134,5 +204,5 @@
   }
   if (media) media.addEventListener('change', () => applyTheme(currentTheme));
 
-  SH.ui = { icon, esc, dialog, toast, applyTheme };
+  SH.ui = { icon, esc, dialog, listDialog, toast, applyTheme };
 })(globalThis);
