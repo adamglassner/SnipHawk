@@ -3,9 +3,9 @@
  * © Bytehawk Studio
  */
 // Chrome/Edge load the libraries here; Firefox lists them in manifest background.scripts.
-if (typeof importScripts === 'function') importScripts('lib/core.js', 'lib/store.js');
+if (typeof importScripts === 'function') importScripts('lib/extras.js', 'lib/core.js', 'lib/store.js', 'lib/packs.js');
 
-const { core, store } = self.SH;
+const { core, store, packs } = self.SH;
 const MENU_LIMIT = 60;
 
 /* ------------------------------------------------------------- install */
@@ -14,6 +14,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await store.load(); // creates the starter snippets on first run
   buildMenus();
   injectIntoOpenTabs();
+  setupAlarms();
+  updateBadge();
   if (details.reason === 'install') chrome.runtime.openOptionsPage();
 });
 
@@ -31,8 +33,11 @@ async function injectIntoOpenTabs() {
   }).catch(() => { /* pages the browser protects, like the web store */ })));
 }
 
-chrome.runtime.onStartup.addListener(() => { buildMenus(); updateBadge(); });
+chrome.runtime.onStartup.addListener(() => { buildMenus(); updateBadge(); setupAlarms(); });
 store.onChange(debounce(buildMenus, 400));
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.sh_paused_until) { buildMenus(); updateBadge(); }
+});
 
 /* ------------------------------------------------------------ clipboard */
 
@@ -152,9 +157,11 @@ function recordPhrases(list) {
 async function updateBadge() {
   const list = (await chrome.storage.local.get('sh_suggestions')).sh_suggestions || [];
   const n = list.filter((x) => !x.dismissed && !x.seen).length;
+  const paused = await isPaused();
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
-    await chrome.action.setBadgeText({ text: n ? String(n) : '' });
+    await chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : '#d97706' });
+    await chrome.action.setBadgeText({ text: paused ? 'off' : n ? String(n) : '' });
+    await chrome.action.setTitle({ title: paused ? 'SnipHawk (paused)' : 'SnipHawk' });
   } catch (e) { /* ignore */ }
 }
 
@@ -171,6 +178,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'typo') { recordTypo(); return; }
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
   if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
+  if (msg.type === 'copied' && typeof msg.text === 'string') { rememberClip(msg.text); return; }
+  if (msg.type === 'clipAt') { clipAt(msg.n).then((text) => reply({ text })); return true; }
+  if (msg.type === 'clips') { clipsList().then((list) => reply({ list })); return true; }
+  if (msg.type === 'counter') { nextCounter(String(msg.name), msg.start).then((n) => reply({ n })); return true; }
+  if (msg.type === 'pause') { setPaused(msg.minutes).then(() => reply({ ok: true })); return true; }
+  if (msg.type === 'backupNow') { autoBackup(true).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
+  if (msg.type === 'checkPacks') { checkPacks(msg.folderId).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
+  if (msg.type === 'formCaptured') { openNewSnippet(msg.body, msg.title); return; }
   if (msg.type === 'clipboard') {
     readClipboard().then((text) => reply({ text }));
     return true;
@@ -202,7 +217,7 @@ async function doBuildMenus() {
   let count = 0;
   const add = (s, parentId) => {
     if (count++ >= MENU_LIMIT) return;
-    const preview = core.humanize(s.body, lookup).slice(0, 40);
+    const preview = s.private ? '••••••' : core.humanize(s.body, lookup).slice(0, 40);
     chrome.contextMenus.create({
       id: 'snip:' + s.id,
       parentId,
@@ -225,6 +240,9 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'manage', parentId: 'root', title: 'Manage snippets…', contexts: ['editable'] });
 
   chrome.contextMenus.create({ id: 'add-selection', title: 'SnipHawk: save "%s" as a snippet', contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'text-tools', title: 'SnipHawk: text tools (change case, tidy, bullets…)', contexts: ['selection', 'editable'] });
+  chrome.contextMenus.create({ id: 'save-form', title: 'SnipHawk: save this form as a snippet', contexts: ['page', 'editable', 'frame'] });
+  chrome.contextMenus.create({ id: 'pause', title: (await isPaused()) ? 'SnipHawk: turn back on' : 'SnipHawk: pause for an hour', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'block-site', title: 'SnipHawk: turn off on this site', contexts: ['page', 'frame'] });
 }
 
@@ -233,6 +251,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (id.startsWith('snip:')) {
     if (!tab) return;
     chrome.tabs.sendMessage(tab.id, { type: 'insertSnippet', id: id.slice(5) }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError);
+    return;
+  }
+  if (id === 'text-tools' || id === 'save-form') {
+    if (!tab) return;
+    chrome.tabs.sendMessage(tab.id, { type: id === 'text-tools' ? 'textTools' : 'captureForm' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError);
+    return;
+  }
+  if (id === 'pause') {
+    await setPaused((await isPaused()) ? 0 : 60);
     return;
   }
   if (id === 'manage') {
@@ -297,6 +324,142 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   if (chrome.search.query) chrome.search.query({ text: result, disposition: disp });
   else chrome.search.search({ query: result, disposition: disp });
 });
+
+/* ------------------------------------------------------- clipboard history */
+
+// Your last 10 copies from web pages, kept only while the browser is open (session storage).
+const session = chrome.storage.session || chrome.storage.local;
+async function rememberClip(text) {
+  const data = await store.load();
+  if (!data.settings.clipHistory || !text.trim() || text.length > 20000) return;
+  const list = ((await session.get('sh_clips')).sh_clips || []).filter((x) => x !== text);
+  list.unshift(text);
+  await session.set({ sh_clips: list.slice(0, 10) });
+}
+async function clipsList() { return (await session.get('sh_clips')).sh_clips || []; }
+async function clipAt(n) {
+  const i = Math.max(1, parseInt(n, 10) || 1);
+  if (i === 1) return readClipboard();
+  return (await clipsList())[i - 1] || '';
+}
+
+/* ---------------------------------------------------------------- counters */
+
+function nextCounter(name, start) {
+  let result = 0;
+  return queue(async () => {
+    const c = (await chrome.storage.local.get('sh_counters')).sh_counters || {};
+    const key = name.toLowerCase();
+    const n = c[key] != null ? c[key] : (parseInt(start, 10) || 1);
+    c[key] = n + 1;
+    result = n;
+    await chrome.storage.local.set({ sh_counters: c });
+  }).then(() => result);
+}
+
+/* ------------------------------------------------------------------- pause */
+
+async function setPaused(minutes) {
+  const until = minutes ? Date.now() + minutes * 60000 : 0;
+  await chrome.storage.local.set({ sh_paused_until: until });
+  updateBadge();
+  if (until) chrome.alarms.create('unpause', { when: until });
+  else chrome.alarms.clear('unpause');
+}
+async function isPaused() {
+  const u = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
+  return u > Date.now();
+}
+
+chrome.commands && chrome.commands.onCommand.addListener(async (cmd, tab) => {
+  if (cmd === 'toggle-pause') {
+    const paused = await isPaused();
+    await setPaused(paused ? 0 : 60);
+    return;
+  }
+  if (cmd === 'text-tools') {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: 'textTools' }, () => void chrome.runtime.lastError);
+  }
+});
+
+/* ---------------------------------------------------------------- alarms */
+
+function setupAlarms() {
+  chrome.alarms.create('backup', { periodInMinutes: 60 * 6, delayInMinutes: 2 });
+  chrome.alarms.create('packs', { periodInMinutes: 60 * 12, delayInMinutes: 3 });
+}
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'backup') autoBackup(false);
+  if (a.name === 'packs') checkPacks();
+  if (a.name === 'unpause') updateBadge();
+});
+
+/* ------------------------------------------------------- automatic backups */
+
+function toDataUrl(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return 'data:application/json;base64,' + btoa(bin);
+}
+
+/** Saves a backup to Downloads/SnipHawk backups when one is due (or now). Keeps the last 8. */
+async function autoBackup(force) {
+  const data = await store.load();
+  const every = data.settings.autoBackup;
+  const info = (await chrome.storage.local.get('sh_backups')).sh_backups || { last: 0, ids: [] };
+  const gap = every === 'daily' ? 864e5 : every === 'weekly' ? 7 * 864e5 : Infinity;
+  if (!force && (every === 'off' || Date.now() - info.last < gap)) return { skipped: true };
+  if (!chrome.downloads) return { error: 'Downloads are not available' };
+  const payload = JSON.stringify({ app: 'SnipHawk', version: chrome.runtime.getManifest().version, exported: new Date().toISOString(), ...data }, null, 2);
+  const url = typeof URL.createObjectURL === 'function' && typeof Blob === 'function'
+    ? URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
+    : toDataUrl(payload);
+  const stamp = core.formatDate(new Date(), 'YYYY-MM-DD');
+  const id = await chrome.downloads.download({ url, filename: `SnipHawk backups/SnipHawk-backup-${stamp}.json`, conflictAction: 'overwrite', saveAs: false });
+  info.last = Date.now();
+  info.ids = [id, ...info.ids.filter((x) => x !== id)];
+  for (const old of info.ids.slice(8)) {
+    try { await chrome.downloads.removeFile(old); } catch (e) { /* already gone */ }
+    try { await chrome.downloads.erase({ id: old }); } catch (e) { /* ignore */ }
+  }
+  info.ids = info.ids.slice(0, 8);
+  await chrome.storage.local.set({ sh_backups: info });
+  return { ok: true, file: `SnipHawk-backup-${stamp}.json` };
+}
+
+/* --------------------------------------------------- packs you subscribe to */
+
+/** Checks packs added by link for updates (all, or one folder). */
+async function checkPacks(folderId) {
+  const data = await store.load();
+  const subs = data.folders.filter((f) => f.pack && f.pack.url && (!folderId || f.id === folderId));
+  const results = [];
+  for (const f of subs) {
+    try {
+      const res = await fetch(f.pack.url, { credentials: 'include', cache: 'no-store' });
+      if (!res.ok) throw new Error('The link answered ' + res.status);
+      const file = await res.json();
+      if (!packs.isPack(file)) throw new Error('That link is not a SnipHawk pack');
+      if (file.pack.id !== f.pack.id) throw new Error('That link now has a different pack');
+      const r = packs.mergePack(data, file, { url: f.pack.url });
+      results.push({ name: f.name, added: r.added, updated: r.updated, kept: r.kept });
+    } catch (e) {
+      f.pack = { ...f.pack, checked: Date.now(), error: String(e.message || e) };
+      results.push({ name: f.name, error: f.pack.error });
+    }
+  }
+  if (subs.length) await store.save(data, { revision: 'Before updating subscribed packs' });
+  return { results };
+}
+
+/* ------------------------------------------------------ save a form as snippet */
+
+async function openNewSnippet(body, title) {
+  await chrome.storage.local.set({ sh_pending_new: { body: body || '', name: title || '', time: Date.now() } });
+  chrome.tabs.create({ url: chrome.runtime.getURL('options.html#new') });
+}
 
 /* --------------------------------------------------------------- helpers */
 

@@ -15,6 +15,7 @@
   let saveTimer = null;
   let lastOwnSave = 0;
   let lastSavedAt = null;
+  let pinUnlocked = false; // private snippets are shown after entering the PIN (until this page closes)
 
   /* ---------------------------------------------------------------- boot */
 
@@ -36,7 +37,8 @@
     if (hash === 'new') {
       const pending = (await chrome.storage.local.get('sh_pending_new')).sh_pending_new;
       await chrome.storage.local.remove('sh_pending_new');
-      newSnippet(pending && Date.now() - pending.time < 60000 ? pending.body : '');
+      const fresh = pending && Date.now() - pending.time < 60000;
+      newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined);
       history.replaceState(null, '', location.pathname);
     } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights'].includes(hash)) {
       showView(hash);
@@ -138,7 +140,7 @@
   function showView(v) {
     $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     $$('.view').forEach((s) => s.classList.toggle('on', s.id === 'view-' + v));
-    if (v === 'backup') renderRevisions();
+    if (v === 'backup') { renderRevisions(); renderBackupInfo(); }
     if (v === 'insights') renderInsights();
     if (v === 'settings') renderSettings();
   }
@@ -161,20 +163,122 @@
     return f ? f.name : '';
   }
 
+  /** A folder and every folder inside it. */
+  function folderAndChildren(id) {
+    const ids = new Set([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of data.folders) if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) { ids.add(f.id); grew = true; }
+    }
+    return ids;
+  }
+
+  /** Folders in tree order with their depth: [{ f, depth }]. */
+  function folderTree() {
+    const out = [];
+    const kids = (pid) => data.folders.filter((f) => (f.parentId || null) === pid).sort((a, b) => a.name.localeCompare(b.name));
+    const walk = (pid, depth) => {
+      for (const f of kids(pid)) {
+        out.push({ f, depth, hasKids: data.folders.some((x) => x.parentId === f.id) });
+        if (!f.collapsed) walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return out;
+  }
+
+  /** Private snippets show dots instead of text until you enter your PIN. */
+  const hidden = (s) => !!(s && s.private && data.settings.pinHash && !pinUnlocked);
+
+  function allTags() {
+    const m = new Map();
+    data.snippets.forEach((s) => (s.tags || []).forEach((t) => m.set(t, (m.get(t) || 0) + 1)));
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }
+
   function renderFolders() {
     const count = (fn) => data.snippets.filter(fn).length;
+    const favs = count((s) => s.favorite);
     const rows = [
       `<div class="folder ${folderFilter === 'all' ? 'on' : ''}" data-f="all">${icon('all')}<span class="name">All snippets</span><span class="n">${data.snippets.length}</span></div>`,
+      favs ? `<div class="folder ${folderFilter === 'fav' ? 'on' : ''}" data-f="fav">${icon('star')}<span class="name">Favorites</span><span class="n">${favs}</span></div>` : '',
       `<div class="folder ${folderFilter === 'none' ? 'on' : ''}" data-f="none">${icon('snippets')}<span class="name">Not in a folder</span><span class="n">${count((s) => !s.folderId)}</span></div>`,
       `<div class="label">Folders</div>`,
     ];
-    for (const f of data.folders) {
-      rows.push(`<div class="folder ${folderFilter === f.id ? 'on' : ''}" data-f="${esc(f.id)}">${icon('folder')}
-        <span class="name">${esc(f.name)}${f.pack ? `<span class="ftag" title="${esc(f.pack.mine ? 'You shared this pack' : 'Pack' + (f.pack.author ? ' from ' + f.pack.author : ''))}">v${f.pack.version || 1}</span>` : ''}</span><span class="n">${count((s) => s.folderId === f.id)}</span>
-        <span class="acts"><button data-act="pack" title="Share as a pack">${icon('share')}</button><button data-act="rename" title="Rename">${icon('edit')}</button><button data-act="delete" title="Delete folder">${icon('trash')}</button></span></div>`);
+    for (const { f, depth, hasKids } of folderTree()) {
+      rows.push(`<div class="folder ${folderFilter === f.id ? 'on' : ''}" data-f="${esc(f.id)}" style="padding-left:${10 + depth * 14}px">
+        ${hasKids ? `<button class="twisty" data-act="toggle" title="${f.collapsed ? 'Show' : 'Hide'} folders inside">${f.collapsed ? '▸' : '▾'}</button>` : ''}${icon('folder')}
+        <span class="name">${esc(f.name)}${f.pack ? `<span class="ftag" title="${esc(f.pack.url ? 'Updates from a link' : f.pack.mine ? 'You shared this pack' : 'Pack' + (f.pack.author ? ' from ' + f.pack.author : ''))}">${f.pack.url ? '↻ ' : ''}v${f.pack.version || 1}</span>` : ''}</span><span class="n">${count((s) => s.folderId === f.id)}</span>
+        <span class="acts"><button data-act="menu" title="Folder options">${icon('more')}</button></span></div>`);
     }
     if (!data.folders.length) rows.push('<div class="hint" style="padding:4px 10px">No folders yet.</div>');
+    const tags = allTags();
+    if (tags.length) {
+      rows.push('<div class="label">Tags</div>');
+      tags.forEach(([t, n]) => rows.push(`<div class="folder ${folderFilter === 'tag:' + t ? 'on' : ''}" data-f="tag:${esc(t)}"><span class="hash">#</span><span class="name">${esc(t)}</span><span class="n">${n}</span></div>`));
+    }
     $('#folders').innerHTML = rows.join('');
+  }
+
+  async function folderMenu(id) {
+    const f = data.folders.find((x) => x.id === id);
+    const act = await ui.listDialog({
+      title: f.name, icon: 'folder',
+      items: [
+        { label: 'Rename', value: 'rename' },
+        { label: 'New folder inside', value: 'child' },
+        { label: 'Move into another folder…', value: 'move' },
+        { label: 'Show first on certain sites…', sub: f.sites ? 'Now: ' + f.sites : 'Its snippets come first in the picker on those sites', value: 'sites' },
+        { label: 'Share as a pack', sub: 'Download a file teammates can add (includes folders inside)', value: 'pack' },
+        f.pack && f.pack.url ? { label: 'Check for pack updates now', sub: f.pack.url, value: 'check' } : null,
+        { label: 'Delete folder', value: 'delete' },
+      ].filter(Boolean),
+    });
+    if (act === 'rename') return renameFolder(id);
+    if (act === 'delete') return deleteFolder(id);
+    if (act === 'pack') return exportPack(id);
+    if (act === 'check') return checkPackNow(id);
+    if (act === 'child') return createFolder(id);
+    if (act === 'sites') {
+      const v = await dialog({
+        title: `Show “${f.name}” first on…`, icon: 'globe', okText: 'Save',
+        message: 'On these sites, this folder\'s snippets come first in the picker and in suggestions. Leave empty for none.',
+        input: { label: 'Sites (separate with commas)', value: f.sites || '', placeholder: 'service-now.com', validate: () => null },
+      });
+      if (v === null) return;
+      if (v) f.sites = v.replace(/https?:\/\//gi, ''); else delete f.sites;
+      await flush();
+      renderFolders();
+      return;
+    }
+    if (act === 'move') {
+      const banned = folderAndChildren(id);
+      const target = await ui.listDialog({
+        title: `Move “${f.name}” into…`, icon: 'folder',
+        items: [{ label: 'Top level (not inside a folder)', value: '\u0000top' },
+          ...folderTree().filter(({ f: x }) => !banned.has(x.id)).map(({ f: x, depth }) => ({ label: ' '.repeat(depth) + x.name, value: x.id }))],
+      });
+      if (!target) return;
+      if (target === '\u0000top') delete f.parentId; else f.parentId = target;
+      if (f.parentId) { const p = data.folders.find((x) => x.id === f.parentId); if (p) delete p.collapsed; }
+      await flush();
+      renderFolders();
+    }
+  }
+
+  async function createFolder(parentId) {
+    const name = await dialog({
+      title: parentId ? `New folder inside “${folderName(parentId)}”` : 'New folder', icon: 'folderPlus', okText: 'Create',
+      input: { label: 'Folder name', placeholder: 'e.g. Work replies', validate: (v) => !v ? 'Give the folder a name.' : null },
+    });
+    if (!name) return;
+    const f = { id: 'f_' + store.uid(), name };
+    if (parentId) { f.parentId = parentId; const p = data.folders.find((x) => x.id === parentId); if (p) delete p.collapsed; }
+    data.folders.push(f);
+    folderFilter = f.id;
+    await flush();
+    renderFolders(); renderList();
   }
 
   async function renameFolder(id) {
@@ -192,9 +296,12 @@
   async function deleteFolder(id) {
     const f = data.folders.find((x) => x.id === id);
     const inside = data.snippets.filter((s) => s.folderId === id);
+    const kids = data.folders.filter((x) => x.parentId === id);
+    const where = f.parentId ? `“${folderName(f.parentId)}”` : 'the top level';
     const choice = await dialog({
       title: `Delete “${f.name}”?`, danger: true,
-      message: inside.length ? `It has ${inside.length} snippet${inside.length > 1 ? 's' : ''}. You can keep them (they move out of the folder) or delete them too.` : 'The folder is empty.',
+      message: (inside.length ? `It has ${inside.length} snippet${inside.length > 1 ? 's' : ''}. You can keep them (they move to ${where}) or delete them too.` : 'The folder has no snippets.') +
+        (kids.length ? ` Folders inside it move to ${where}.` : ''),
       buttons: inside.length ? [
         { text: 'Cancel', value: null },
         { text: 'Delete folder and snippets', value: 'all', danger: false },
@@ -203,7 +310,8 @@
     });
     if (!choice) return;
     if (choice === 'all') data.snippets = data.snippets.filter((s) => s.folderId !== id);
-    else inside.forEach((s) => { s.folderId = null; });
+    else inside.forEach((s) => { s.folderId = f.parentId || null; });
+    kids.forEach((k) => { if (f.parentId) k.parentId = f.parentId; else delete k.parentId; });
     data.folders = data.folders.filter((x) => x.id !== id);
     if (folderFilter === id) folderFilter = 'all';
     if (!data.snippets.some((s) => s.id === selectedId)) selectedId = null;
@@ -216,27 +324,21 @@
 
   function bindSnippets() {
     $('#new-snippet').addEventListener('click', () => newSnippet(''));
-    $('#new-folder').addEventListener('click', async () => {
-      const name = await dialog({
-        title: 'New folder', icon: 'folderPlus', okText: 'Create',
-        input: { label: 'Folder name', placeholder: 'e.g. Work replies', validate: (v) => !v ? 'Give the folder a name.' : null },
-      });
-      if (!name) return;
-      const f = { id: 'f_' + store.uid(), name };
-      data.folders.push(f);
-      folderFilter = f.id;
-      await flush();
-      renderFolders(); renderList();
-    });
-    $('#folders').addEventListener('click', (e) => {
+    $('#new-folder').addEventListener('click', () => createFolder(null));
+    $('#folders').addEventListener('click', async (e) => {
       const row = e.target.closest('.folder');
       if (!row) return;
       const act = e.target.closest('[data-act]');
       if (act) {
         e.stopPropagation();
-        if (act.dataset.act === 'rename') renameFolder(row.dataset.f);
-        else if (act.dataset.act === 'pack') exportPack(row.dataset.f);
-        else deleteFolder(row.dataset.f);
+        if (act.dataset.act === 'toggle') {
+          const f = data.folders.find((x) => x.id === row.dataset.f);
+          if (f.collapsed) delete f.collapsed; else f.collapsed = true;
+          await flush();
+          renderFolders();
+          return;
+        }
+        folderMenu(row.dataset.f);
         return;
       }
       folderFilter = row.dataset.f;
@@ -246,7 +348,7 @@
     // Drag snippets onto folders.
     $('#folders').addEventListener('dragover', (e) => {
       const row = e.target.closest('.folder');
-      if (!row || row.dataset.f === 'all') return;
+      if (!row || ['all', 'fav'].includes(row.dataset.f) || row.dataset.f.startsWith('tag:')) return;
       e.preventDefault();
       $$('.folder.drop').forEach((r) => r.classList.remove('drop'));
       row.classList.add('drop');
@@ -269,9 +371,18 @@
     });
 
     $('#search').addEventListener('input', (e) => { query = e.target.value.trim().toLowerCase(); renderList(); });
-    $('#list').addEventListener('click', (e) => {
+    $('#list').addEventListener('click', async (e) => {
+      const star = e.target.closest('.star');
       const item = e.target.closest('.item');
       if (!item) return;
+      if (star) {
+        e.stopPropagation();
+        const s = data.snippets.find((x) => x.id === item.dataset.id);
+        if (s.favorite) delete s.favorite; else s.favorite = true;
+        await flush();
+        renderFolders(); renderList(); if (s.id === selectedId) renderEditor();
+        return;
+      }
       selectedId = item.dataset.id;
       renderList();
       renderEditor();
@@ -286,10 +397,17 @@
   }
 
   function visibleSnippets() {
+    let inFolder;
+    if (folderFilter === 'all') inFolder = () => true;
+    else if (folderFilter === 'none') inFolder = (s) => !s.folderId;
+    else if (folderFilter === 'fav') inFolder = (s) => s.favorite;
+    else if (folderFilter.startsWith('tag:')) { const t = folderFilter.slice(4); inFolder = (s) => (s.tags || []).includes(t); }
+    else { const ids = folderAndChildren(folderFilter); inFolder = (s) => ids.has(s.folderId); }
     return data.snippets
-      .filter((s) => folderFilter === 'all' || (folderFilter === 'none' ? !s.folderId : s.folderId === folderFilter))
-      .filter((s) => !query || s.name.toLowerCase().includes(query) || s.body.toLowerCase().includes(query))
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      .filter(inFolder)
+      .filter((s) => !query || s.name.toLowerCase().includes(query) || (!hidden(s) && s.body.toLowerCase().includes(query)) ||
+        (s.tags || []).some((t) => t.toLowerCase().includes(query)) || (s.note || '').toLowerCase().includes(query))
+      .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
 
   function renderList() {
@@ -298,22 +416,35 @@
       $('#list').innerHTML = `<div class="empty">${icon('snippets')}<b>${query ? 'No matches' : 'No snippets here'}</b>${query ? 'Try another word.' : 'Click <i>New snippet</i> to add one.'}</div>`;
       return;
     }
-    $('#list').innerHTML = items.map((s) => `
+    const showFolder = folderFilter === 'all' || folderFilter === 'fav' || folderFilter.startsWith('tag:');
+    $('#list').innerHTML = items.map((s) => {
+      const metaBits = [
+        s.html ? '<span class="tag">Formatted</span>' : s.markdown ? '<span class="tag">Markdown</span>' : '',
+        !core.isActive(s) ? '<span class="tag off">Off now</span>' : '',
+        s.locked ? `<span title="Locked">${icon('lock')}</span>` : '',
+        s.private ? `<span title="Private">${icon('eyeoff')}</span>` : '',
+        s.autoExpand ? '<span class="tag">Auto</span>' : '',
+        ...(s.tags || []).map((t) => `<span class="ttag">#${esc(t)}</span>`),
+        showFolder && s.folderId ? icon('folder') + esc(folderName(s.folderId)) : '',
+      ].filter(Boolean).join('');
+      return `
       <div class="item ${s.id === selectedId ? 'on' : ''}" data-id="${esc(s.id)}" draggable="true">
-        <div class="abbr">${esc(s.name || '(no abbreviation)')}</div>
-        <div class="prev">${esc(readable(s.body).slice(0, 90)) || '<i>Empty</i>'}</div>
-        ${(folderFilter === 'all' && s.folderId) || s.html ? `<div class="meta">${s.html ? '<span class="tag">Formatted</span>' : ''}${folderFilter === 'all' && s.folderId ? icon('folder') + esc(folderName(s.folderId)) : ''}</div>` : ''}
-      </div>`).join('');
+        <div class="item-top">${s.color ? `<span class="cdot" style="background:${esc(s.color)}"></span>` : ''}<span class="abbr">${esc(s.name || '(no abbreviation)')}</span>
+          <button class="star ${s.favorite ? 'on' : ''}" title="${s.favorite ? 'Remove from favorites' : 'Add to favorites'}">${s.favorite ? '★' : '☆'}</button></div>
+        <div class="prev">${hidden(s) ? '••••••••' : esc(readable(s.body).slice(0, 90)) || '<i>Empty</i>'}</div>
+        ${metaBits ? `<div class="meta">${metaBits}</div>` : ''}
+      </div>`;
+    }).join('');
   }
 
-  async function newSnippet(body) {
+  async function newSnippet(body, name) {
     let n = 1;
     while (data.snippets.some((s) => s.name === 'new' + (n > 1 ? n : ''))) n++;
     const s = {
       id: store.uid(),
-      name: 'new' + (n > 1 ? n : ''),
+      name: name && !data.snippets.some((x) => x.name === name) ? name : 'new' + (n > 1 ? n : ''),
       body: body || '',
-      folderId: ['all', 'none'].includes(folderFilter) ? null : folderFilter,
+      folderId: ['all', 'none', 'fav'].includes(folderFilter) || folderFilter.startsWith('tag:') ? null : folderFilter,
       updated: Date.now(),
     };
     data.snippets.push(s);
@@ -323,9 +454,9 @@
     showView('snippets');
     await flush();
     renderFolders(); renderList(); renderEditor();
-    const name = $('#ed-name');
-    name.focus();
-    name.select();
+    const nameEl = $('#ed-name');
+    nameEl.focus();
+    nameEl.select();
   }
 
   /* -------------------------------------------------------------- editor */
@@ -343,7 +474,15 @@
     { icon: 'sun', label: 'Greeting', insert: '[[%greeting]]', tip: 'Good morning, Good afternoon or Good evening, by the time of day', more: true },
     { icon: 'link', label: 'Page URL', insert: '[[%u]]', tip: 'The address of the page you\'re on', more: true },
     { icon: 'snippets', label: 'Embed snippet', insert: null, tip: 'Puts another snippet inside this one', more: true },
-    { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when the snippet expands', more: true },
+    { icon: 'calc', label: 'Math', insert: '[[2*21=]]', tip: 'Calculated when it expands; also conversions like [[5 GB in MB =]]', more: true },
+    { icon: 'package', label: 'Tracking link', insert: 'track', tip: 'A UPS, FedEx, USPS or DHL number as a tracking link', more: true },
+    { icon: 'key', label: 'Password or ID', insert: 'password', tip: 'A new strong password, a unique ID or a random number each time', more: true },
+    { icon: 'history', label: 'Counter', insert: 'counter', tip: 'A number that goes up by one each time, like asset tags', more: true },
+    { icon: 'form', label: 'Fill a named field', insert: 'set', tip: 'Puts text in a field by its label (Category, Short description…), to fill whole forms', more: true },
+    { icon: 'cursor', label: 'Click a button', insert: 'click', tip: 'Clicks a button by its label, like Save, after filling fields', more: true },
+    { icon: 'clock', label: 'Wait', insert: '[[%wait(1)]]', tip: 'Waits a second between steps, for pages that need a moment', more: true },
+    { icon: 'link', label: 'Ticket link', insert: 'ticket', tip: 'A link to a ServiceNow record, like INC0012345', more: true },
+    { icon: 'clipboard', label: 'An earlier copy', insert: 'clipn', tip: 'Something you copied before the last thing ([[%p2]] is the one before)', more: true },
   ];
 
   const FONTS = ['Arial', 'Calibri', 'Cambria', 'Candara', 'Century Gothic', 'Comic Sans MS', 'Consolas', 'Courier New',
@@ -374,6 +513,12 @@
       if (t === s) editVariantId = null;
     }
     editingTarget = t;
+    if (hidden(s)) {
+      ed.innerHTML = `<div class="empty" style="margin-top:60px">${icon('eyeoff')}<b>“${esc(s.name)}” is private</b>Enter your PIN to see and edit it.<br><br>
+        <button class="btn primary" id="ed-unlock-pin">${icon('lock')}Enter PIN</button></div>`;
+      $('#ed-unlock-pin').addEventListener('click', async () => { if (await askPin()) { renderList(); renderEditor(); } });
+      return;
+    }
     const formatted = !!t.html;
     const primary = TOOLS.map((x, i) => ({ x, i })).filter(({ x }) => !x.more);
     const more = TOOLS.map((x, i) => ({ x, i })).filter(({ x }) => x.more);
@@ -382,6 +527,7 @@
         <label class="field"><span>Abbreviation</span>
           <input class="input ed-name" id="ed-name" value="${esc(s.name)}" spellcheck="false" autocomplete="off">
           <div class="hint" id="ed-name-hint">Type this, then press <kbd>${esc(data.settings.hotkey)}</kbd>.</div>
+          <div class="name-ideas" id="ed-ideas"></div>
         </label>
         <label class="field"><span>Folder</span>
           <select class="input" id="ed-folder">
@@ -419,8 +565,26 @@
          <textarea class="input code" id="ed-source" spellcheck="false" hidden></textarea>
          <div class="hint">Tip: paste a signature from Outlook, Word or Gmail and it keeps its look. Pictures need a web address or can be pasted in.</div>` :
         `<textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(t.body)}</textarea>`}
-      <label class="field" style="margin-top:16px"><span>Preview</span></label>
+      <div class="count-row"><span id="ed-count"></span></div>
+      <label class="field" style="margin-top:10px"><span>Preview</span></label>
       <div class="preview-box ${formatted ? 'paper' : ''}" id="ed-preview"></div>
+      <details class="ed-opts" ${optsOpen ? 'open' : ''}>
+        <summary>${icon('settings')}<b>Snippet options</b><span class="opt-sum">${esc(optionSummary(s))}</span></summary>
+        <div class="opt-grid">
+          <div class="opt"><span>Color</span><div class="swatches" id="ed-colors">${COLORS.map((c) => `<button class="sw ${s.color === c ? 'on' : ''}" data-c="${c}" style="background:${c}" title="${c}"></button>`).join('')}<button class="sw none ${!s.color ? 'on' : ''}" data-c="" title="No color">×</button></div></div>
+          <label class="opt"><span>Tags</span><input class="input" id="ed-tags" value="${esc((s.tags || []).join(', '))}" placeholder="windows, onboarding"></label>
+          <label class="opt wide"><span>Note to yourself</span><input class="input" id="ed-note" value="${esc(s.note || '')}" placeholder="When to use this one"></label>
+          <label class="opt"><span>Keyboard shortcut</span><input class="input" id="ed-shortcut" value="${esc(s.shortcut || '')}" placeholder="Click, then press keys" readonly></label>
+          <label class="opt"><span>Longest allowed (characters)</span><input class="input" type="number" min="0" id="ed-limit" value="${esc(s.limit || '')}" placeholder="No limit"></label>
+        </div>
+        <div class="opt-toggles">
+          ${optToggle('ed-fav', 'Favorite', 'Shown first in the picker and lists', s.favorite)}
+          ${optToggle('ed-auto', 'Expand without the hotkey', 'Goes in as soon as you type it and a space. Best with names like ;sig', s.autoExpand)}
+          ${optToggle('ed-md', 'Markdown', '**bold**, *italic*, - lists and [links](…) become formatting in emails', s.markdown)}
+          ${optToggle('ed-lock', 'Locked', 'Can\'t be changed by accident', s.locked)}
+          ${optToggle('ed-private', 'Private', 'Text hidden in lists until you enter your PIN', s.private)}
+        </div>
+      </details>
       <div class="ed-more">
         <div class="ed-more-row">
           <div>${icon('globe')}<span><b>Different text on certain sites</b><small>For example a formal signature in ServiceNow and a casual one in Gmail.</small></span></div>
@@ -445,6 +609,8 @@
         <button class="btn primary" id="ed-save" title="Save now (Ctrl+S). Changes also save by themselves.">${icon('check')}Save</button>
       </div>`;
     if (dirty) setStatus('pending'); else setStatus('saved');
+    if (s.locked) lockEditor(s);
+    renderIdeas(s);
 
     const nameEl = $('#ed-name');
     nameEl.addEventListener('input', () => {
@@ -453,6 +619,7 @@
       s.name = v;
       s.updated = Date.now();
       validateName(s);
+      renderIdeas(s);
       if (s.name) scheduleSave(); else setStatus('pending');
       const item = $(`.item[data-id="${CSS.escape(s.id)}"] .abbr`);
       if (item) item.textContent = s.name || '(no abbreviation)';
@@ -524,6 +691,7 @@
     ['#ed-from', '#ed-to', '#ed-yearly'].forEach((id) => $(id).addEventListener('change', seasonChanged));
 
     $('#ed-hist').addEventListener('click', () => showHistory(s));
+    bindOptions(s);
 
     $('#ed-save').addEventListener('click', async () => {
       if (!s.name) { toast('Give the snippet an abbreviation first', 'error'); nameEl.focus(); return; }
@@ -558,6 +726,147 @@
     });
     validateName(s);
     renderPreview(t);
+  }
+
+  let optsOpen = false;
+  const COLORS = ['#ef4444', '#f59e0b', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
+
+  function optToggle(id, title, sub, on) {
+    return `<label class="opt-t"><span><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span class="track"></span></span></label>`;
+  }
+
+  function optionSummary(s) {
+    const bits = [];
+    if (s.favorite) bits.push('Favorite');
+    if (s.autoExpand) bits.push('No hotkey');
+    if (s.shortcut) bits.push(s.shortcut);
+    if (s.markdown) bits.push('Markdown');
+    if (s.locked) bits.push('Locked');
+    if (s.private) bits.push('Private');
+    if (s.tags && s.tags.length) bits.push(s.tags.map((x) => '#' + x).join(' '));
+    if (s.limit) bits.push('Max ' + s.limit);
+    return bits.join(' · ');
+  }
+
+  function renderIdeas(s) {
+    const box = $('#ed-ideas');
+    if (!box) return;
+    if (s.name && !/^new\d*$/.test(s.name)) { box.innerHTML = ''; return; }
+    const taken = new Set(data.snippets.filter((x) => x.id !== s.id).map((x) => x.name.toLowerCase()));
+    const ideas = core.suggestNames(s.html ? rich.htmlToText(s.html) : s.body, taken);
+    box.innerHTML = ideas.length ? 'Ideas: ' + ideas.map((x) => `<button class="idea" data-n="${esc(x)}">${esc(x)}</button>`).join('') : '';
+    box.querySelectorAll('.idea').forEach((b) => b.addEventListener('click', () => {
+      const inp = $('#ed-name');
+      inp.value = b.dataset.n;
+      inp.dispatchEvent(new Event('input'));
+      renderList();
+    }));
+  }
+
+  function lockEditor(s) {
+    const ed = $('#editor');
+    ed.classList.add('is-locked');
+    ed.insertAdjacentHTML('afterbegin', `<div class="lock-bar">${icon('lock')}<span><b>Locked</b> so it isn't changed by accident.</span><button class="btn sm" id="ed-unlock">Unlock</button></div>`);
+    $$('#editor input, #editor textarea, #editor select').forEach((x) => { if (!x.closest('.lock-bar')) x.disabled = true; });
+    $$('#editor .toolbar .chip, #editor .rt-btn, #editor .rt-select, #ed-mode button, #ed-vadd').forEach((x) => { x.disabled = true; });
+    const rich = $('#ed-rich');
+    if (rich) rich.contentEditable = 'false';
+    $('#ed-unlock').addEventListener('click', async () => {
+      delete s.locked;
+      await flush();
+      renderList();
+      renderEditor();
+    });
+  }
+
+  function bindOptions(s) {
+    $('.ed-opts').addEventListener('toggle', (e) => { optsOpen = e.target.open; });
+    const changed = () => {
+      $('.opt-sum').textContent = optionSummary(s);
+      touch(editingTarget || s);
+      renderList();
+    };
+    $('#ed-colors').addEventListener('click', (e) => {
+      const b = e.target.closest('.sw');
+      if (!b) return;
+      if (b.dataset.c) s.color = b.dataset.c; else delete s.color;
+      $$('#ed-colors .sw').forEach((x) => x.classList.toggle('on', x === b));
+      changed();
+    });
+    $('#ed-tags').addEventListener('change', (e) => {
+      const tags = [...new Set(e.target.value.split(/[,#]/).map((x) => x.trim().toLowerCase().replace(/\s+/g, '-')).filter(Boolean))];
+      if (tags.length) s.tags = tags; else delete s.tags;
+      e.target.value = tags.join(', ');
+      changed();
+      renderFolders();
+    });
+    $('#ed-note').addEventListener('input', (e) => { if (e.target.value) s.note = e.target.value; else delete s.note; changed(); });
+    $('#ed-limit').addEventListener('change', (e) => { const n = parseInt(e.target.value, 10); if (n > 0) s.limit = n; else delete s.limit; changed(); renderPreview(editingTarget || s); });
+    const sc = $('#ed-shortcut');
+    sc.addEventListener('keydown', (e) => {
+      e.preventDefault();
+      if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Escape') { delete s.shortcut; sc.value = ''; changed(); return; }
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      if (!e.ctrlKey && !e.altKey && !e.metaKey) { toast('Use Ctrl or Alt with a key, like Ctrl+Alt+1', 'error'); return; }
+      const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      const hk = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', key].filter(Boolean).join('+');
+      if ([data.settings.hotkey, data.settings.pickerHotkey].includes(hk)) { toast('That one is already used by SnipHawk', 'error'); return; }
+      const other = data.snippets.find((x) => x.id !== s.id && x.shortcut === hk);
+      if (other) { toast(`“${other.name}” already uses ${hk}`, 'error'); return; }
+      s.shortcut = hk;
+      sc.value = hk;
+      changed();
+    });
+    const tog = (id, key, after) => $(id).addEventListener('change', async (e) => {
+      if (e.target.checked) s[key] = true; else delete s[key];
+      if (after) await after(e);
+      changed();
+    });
+    tog('#ed-fav', 'favorite', () => renderFolders());
+    tog('#ed-auto', 'autoExpand', () => validateName(s));
+    tog('#ed-md', 'markdown', () => renderPreview(editingTarget || s));
+    tog('#ed-lock', 'locked', async () => { await flush(); renderEditor(); });
+    tog('#ed-private', 'private', async (e) => {
+      if (e.target.checked && !data.settings.pinHash) {
+        const ok = await setPinDialog();
+        if (!ok) { delete s.private; e.target.checked = false; return; }
+      }
+      pinUnlocked = true;
+    });
+  }
+
+  /* ------------------------------------------------------------- the PIN */
+
+  async function pinHash(pin, salt) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function setPinDialog() {
+    const pin = await dialog({
+      title: 'Choose a PIN for private snippets', icon: 'lock', okText: 'Set PIN',
+      message: 'Private snippets still expand as usual; their text is just hidden in lists until you enter this PIN. It keeps prying eyes off your screen, but it isn\'t encryption.',
+      input: { label: 'PIN (4 or more characters)', validate: (v) => (v.length < 4 ? 'Use at least 4 characters.' : null) },
+    });
+    if (!pin) return false;
+    const again = await dialog({ title: 'Type the PIN again', icon: 'lock', okText: 'Confirm', input: { label: 'PIN', validate: (v) => (v !== pin ? 'That doesn\'t match.' : null) } });
+    if (!again) return false;
+    const salt = store.uid();
+    data.settings.pinSalt = salt;
+    data.settings.pinHash = await pinHash(pin, salt);
+    pinUnlocked = true;
+    await flush();
+    toast('PIN set');
+    return true;
+  }
+
+  async function askPin() {
+    if (!data.settings.pinHash) return true;
+    const pin = await dialog({ title: 'Enter your PIN', icon: 'lock', okText: 'Unlock', input: { label: 'PIN', validate: () => null } });
+    if (pin === null) return false;
+    if (await pinHash(pin, data.settings.pinSalt) !== data.settings.pinHash) { toast('That PIN isn\'t right', 'error'); return false; }
+    pinUnlocked = true;
+    return true;
   }
 
   /** Something in the open snippet changed (x: the snippet or one of its site versions). */
@@ -934,6 +1243,9 @@
       const cs = data.settings.caseSensitive;
       const clash = data.snippets.find((x) => x.id !== s.id && (cs ? x.name === s.name : x.name.toLowerCase() === s.name.toLowerCase()));
       if (clash) msg = `“${clash.name}” already uses this abbreviation, so only one of them will expand.`;
+      else if (SH.extras.COMMON_WORDS.has(s.name.toLowerCase())) {
+        msg = `“${s.name}” is an everyday word, so it may expand when you don't mean it to${s.autoExpand ? ' (especially without the hotkey)' : ''}. Try something like ;${s.name} or ${s.name}x.`;
+      }
     }
     nameEl.classList.toggle('invalid', !!msg && !s.name);
     hint.innerHTML = msg ? `<span style="color:var(--danger)">${esc(msg)}</span>` : `Type this, then press <kbd>${esc(data.settings.hotkey)}</kbd>.`;
@@ -973,6 +1285,66 @@
       if (r) target.insert(r.text, r.select);
       return;
     }
+    if (tool.insert === 'track') {
+      const how = await ui.listDialog({ title: 'Tracking link', icon: 'package', items: [
+        { label: 'Ask for the number when it expands', sub: 'Adds a fill-in question for the tracking number', value: 'ask' },
+        { label: 'Use the same number every time', value: 'fixed' },
+      ] });
+      if (how === 'ask') target.insert('[[%track(Tracking number)]]');
+      else if (how === 'fixed') {
+        const n = await dialog({ title: 'Tracking number', icon: 'package', okText: 'Insert', input: { label: 'UPS, FedEx, USPS or DHL number', validate: (v) => (core.trackingLink(v) ? null : 'That doesn\'t look like a UPS, FedEx, USPS or DHL number.') } });
+        if (n) target.insert(`[[%track(${n.replace(/\s+/g, '')})]]`);
+      }
+      return;
+    }
+    if (tool.insert === 'password') {
+      const v = await ui.listDialog({ title: 'Password or ID', icon: 'key', message: 'Made fresh every time the snippet expands. Never saved anywhere.', items: [
+        { label: 'Strong password (16 characters)', sub: core.makePassword(16), value: '[[%password(16)]]' },
+        { label: 'Letters and numbers only (12)', sub: core.makePassword(12, ['simple']), value: '[[%password(12|simple)]]' },
+        { label: 'Easy-to-read words', sub: core.makePassword(16, ['words']), value: '[[%password(16|words)]]' },
+        { label: 'A unique ID', sub: core.uuid(), value: '[[%guid]]' },
+        { label: 'A random number from 1 to 100', value: '[[%random(1-100)]]' },
+        { label: 'One of several words at random', sub: 'Edit the choices after it\'s inserted', value: '[[%random(red|green|blue)]]' },
+      ] });
+      if (v) target.insert(v);
+      return;
+    }
+    if (tool.insert === 'counter') {
+      const name = await dialog({ title: 'Counter', icon: 'history', okText: 'Next', message: 'Each time the snippet expands, the number goes up by one. Snippets using the same counter name share it.', input: { label: 'Counter name', placeholder: 'asset', validate: (v) => (!v || /[|()\[\]]/.test(v) ? 'Use a simple name, like asset.' : null) } });
+      if (!name) return;
+      const style = await ui.listDialog({ title: 'How should it look?', icon: 'history', items: [
+        { label: '1, 2, 3…', value: '' }, { label: '001, 002, 003…', value: '3' }, { label: '0001, 0002…', value: '4' }, { label: '00001, 00002…', value: '5' },
+      ] });
+      if (style === null) return;
+      target.insert(`[[%counter(${name}${style ? '|' + style : ''})]]`);
+      return;
+    }
+    if (tool.insert === 'set') {
+      const label = await dialog({ title: 'Fill a named field', icon: 'form', okText: 'Insert',
+        message: 'The text after this goes into the field with this label, so one snippet can fill a whole form. Dropdowns pick the matching choice; checkboxes tick for “yes”.',
+        input: { label: 'Field label as it shows on screen', placeholder: 'Short description', validate: (v) => (!v ? 'Type the field label.' : null) } });
+      if (label) target.insert(`[[%set(${label.replace(/[|()\[\]]/g, '')})]]What goes in it`, [label.length + 10, label.length + 25]);
+      return;
+    }
+    if (tool.insert === 'click') {
+      const label = await dialog({ title: 'Click a button', icon: 'cursor', okText: 'Insert', message: 'Presses the button with this label after the steps before it, like Save or Update.',
+        input: { label: 'Button label', placeholder: 'Save', validate: (v) => (!v ? 'Type the button label.' : null) } });
+      if (label) target.insert(`[[%click(${label.replace(/[|()\[\]]/g, '')})]]`);
+      return;
+    }
+    if (tool.insert === 'ticket') {
+      if (!data.settings.snBase) toast('Add your ServiceNow address in Settings for ticket links to work', 'error');
+      const what = await dialog({ title: 'Ticket link', icon: 'link', okText: 'Insert', message: 'Use the ticket number field\'s name (filled in from the record on screen), a fill-in question, or a fixed number.',
+        input: { label: 'Field name or number', value: 'Number', validate: (v) => (!v ? 'Type a field name or number.' : null) } });
+      if (what) target.insert(`[[%ticketlink(${what})]]`);
+      return;
+    }
+    if (tool.insert === 'clipn') {
+      const n = await ui.listDialog({ title: 'An earlier copy', icon: 'clipboard', message: 'SnipHawk remembers your last 10 copies from web pages while the browser is open.',
+        items: [2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => ({ label: i === 2 ? 'The copy before the last one' : `Copy #${i}`, value: String(i) })) });
+      if (n) target.insert(`[[%p${n}]]`);
+      return;
+    }
     if (tool.insert === 'me') {
       const me = data.settings.me || {};
       const keys = [...ME_FIELDS.map((f) => f.key), ...Object.keys(me).filter((k) => !ME_FIELDS.some((f) => f.key === k))];
@@ -1003,14 +1375,14 @@
   }
 
   const ME_FIELDS = [
-    { key: 'name', label: 'Full name', ph: 'Adam Glassner' },
-    { key: 'first', label: 'First name', ph: 'Adam' },
-    { key: 'last', label: 'Last name', ph: 'Glassner' },
-    { key: 'title', label: 'Job title', ph: 'Service Desk Analyst' },
-    { key: 'email', label: 'Email', ph: 'adam@example.com' },
-    { key: 'phone', label: 'Phone', ph: '(555) 010-0100' },
-    { key: 'team', label: 'Team', ph: 'Service Desk' },
-    { key: 'company', label: 'Company', ph: 'Bytehawk Studio' },
+    { key: 'name', label: 'Full name' },
+    { key: 'first', label: 'First name' },
+    { key: 'last', label: 'Last name' },
+    { key: 'title', label: 'Job title' },
+    { key: 'email', label: 'Email' },
+    { key: 'phone', label: 'Phone' },
+    { key: 'team', label: 'Team' },
+    { key: 'company', label: 'Company' },
   ];
 
   /** Builds a fill-in question. Resolves with { text, select } to insert, or null. */
@@ -1021,6 +1393,7 @@
         { v: 'paragraph', label: 'Paragraph', tip: 'A longer answer over several lines' },
         { v: 'choice', label: 'Dropdown', tip: 'Pick one from a list, like Low / Medium / High' },
         { v: 'check', label: 'Checkbox', tip: 'Tick to add some words, like (urgent)' },
+        { v: 'date', label: 'Date', tip: 'A calendar to pick a date, like a start date. Other dates can count from it.' },
         { v: 'section', label: 'Optional section', tip: 'A part of the snippet that only appears when a box is ticked' },
       ];
       const back = document.createElement('div');
@@ -1049,6 +1422,7 @@
       const clean = (v) => v.replace(/[|()\[\]]/g, '').trim();
       const build = () => {
         const label = clean(q('#f-label').value) || 'Question';
+        if (kind === 'date') return { text: `[[%datefield(${label})]]` };
         if (kind === 'input' || kind === 'paragraph') {
           const d = clean(q('#f-def').value);
           return { text: `[[%${kind}(${label}${d ? '|' + d : ''})]]` };
@@ -1070,6 +1444,7 @@
         q('#w-opts').hidden = kind !== 'choice';
         q('#w-text').hidden = kind !== 'check';
         q('#fl-label').textContent = kind === 'section' ? 'Checkbox it depends on' : kind === 'check' ? 'Checkbox label' : 'Question';
+        if (kind === 'date') q('#w-def').hidden = true;
         q('#fk-tip').textContent = KINDS.find((k) => k.v === kind).tip;
         q('#f-code').textContent = build().text;
       };
@@ -1146,8 +1521,11 @@
   async function renderPreview(s) {
     const seq = ++previewSeq;
     let html;
-    if (s.html) {
-      const out = await core.expandBody(s.html, { ...previewCtx(false), html: true });
+    const parent = editingParent || s;
+    const asMarkdown = parent.markdown && !s.html;
+    if (s.html || asMarkdown) {
+      const src = s.html || core.markdownToHtml(s.body);
+      const out = await core.expandBody(src, { ...previewCtx(false), html: true });
       if (seq !== previewSeq) return;
       html = rich.sanitize(out.text)
         .replace(/(^|>)([^<]+)/g, (m0, a, txt) => a + txt
@@ -1173,6 +1551,15 @@
         .replace('\u0002', '<mark title="Cursor">|</mark>');
     }
     $('#ed-preview').innerHTML = html || '<span style="color:var(--text-3)">Nothing yet.</span>';
+    $('#ed-preview').classList.toggle('paper', !!(s.html || asMarkdown));
+    const count = $('#ed-count');
+    if (count) {
+      const n = ($('#ed-preview').innerText || '').replace(/\n$/, '').length;
+      const lim = parent.limit;
+      count.textContent = `${n.toLocaleString()} character${n === 1 ? '' : 's'}${lim ? ` of ${lim}` : ''}`;
+      count.classList.toggle('over', !!(lim && n > lim));
+      if (lim && n > lim) count.textContent += ' · too long';
+    }
   }
 
   /* ---------------------------------------------------- date & time picker */
@@ -1194,6 +1581,7 @@
     { group: 'Time', fmt: 'h:mm A' },
     { group: 'Time', fmt: 'h:mm:ss A' },
     { group: 'Time', fmt: 'HH:mm' },
+    { group: 'Time', fmt: 'h:mm A z' },
     { group: 'Date and time', fmt: 'dddd, MMMM D, YYYY [at] h:mm A' },
     { group: 'Date and time', fmt: 'M/D/YYYY h:mm A' },
     { group: 'Date and time', fmt: 'YYYY-MM-DD HH:mm' },
@@ -1205,7 +1593,7 @@
     { label: 'Day', tok: 'D' }, { label: 'Day with th', tok: 'Do' }, { label: 'Day 2-digit', tok: 'DD' },
     { label: 'Year', tok: 'YYYY' }, { label: 'Short year', tok: 'YY' },
     { label: 'Hour (12h)', tok: 'h' }, { label: 'Hour (24h)', tok: 'HH' }, { label: 'Minutes', tok: 'mm' }, { label: 'Seconds', tok: 'ss' },
-    { label: 'AM/PM', tok: 'A' }, { label: 'am/pm', tok: 'a' },
+    { label: 'AM/PM', tok: 'A' }, { label: 'am/pm', tok: 'a' }, { label: 'Time zone', tok: 'z' },
   ];
 
   const WHEN = [
@@ -1216,9 +1604,10 @@
     { v: 'ago', label: 'Earlier: a number of … ago' },
     { v: 'next', label: 'The next weekday…' },
     { v: 'last', label: 'The last weekday…' },
+    { v: 'from', label: 'From a date asked in a fill-in field…' },
     { v: 'custom', label: 'Something else (type it)' },
   ];
-  const UNITS = [['minutes', 'minutes'], ['hours', 'hours'], ['days', 'days'], ['weeks', 'weeks'], ['months', 'months'], ['years', 'years']];
+  const UNITS = [['minutes', 'minutes'], ['hours', 'hours'], ['days', 'days'], ['business days', 'business days'], ['weeks', 'weeks'], ['months', 'months'], ['years', 'years']];
   const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
   /** {fmt, when} from a date macro's inner text, or null. */
@@ -1234,14 +1623,32 @@
   }
 
   function describeDate(d) {
-    const sample = core.formatDate(core.shiftDate(new Date(), d.when), d.fmt || 'MMMM D, YYYY');
+    const r = core.resolveDate(new Date(), d.when, { holidays: data.settings.holidays });
+    const sample = core.formatDate(r.date, d.fmt || 'MMMM D, YYYY', r.opts);
     return d.when ? `${sample} (${d.when})` : sample;
   }
 
   /** Splits a "when" text into the picker's fields. */
-  function whenFields(when) {
+  function whenFields(whenRaw) {
+    let zone = '';
+    const when = String(whenRaw || '').replace(/@\s*([A-Za-z_\/+-]+)/, (m, z) => { zone = z; return ''; }).trim();
+    const r = whenFieldsNoZone(when);
+    r.zone = zone;
+    return r;
+  }
+
+  function whenFieldsNoZone(when) {
     const w = (when || '').trim().toLowerCase();
     if (!w) return { kind: '' };
+    const fm = when.match(/^from\s+(.+?)(?:\s+([+-])\s*(\d+)\s*(business days?|[a-z]+))?$/i);
+    if (fm) {
+      const unit = fm[4] ? (/business/i.test(fm[4]) ? 'business days' : (UNITS.find(([k]) => k.startsWith(fm[4].toLowerCase().replace(/s$/, ''))) || ['days'])[0]) : 'days';
+      return { kind: 'from', label: fm[1].trim(), n: fm[3] ? +fm[3] : 0, unit, dir: fm[2] === '-' ? 'before' : 'after' };
+    }
+    let bm = w.match(/^(?:in\s+|\+\s*)?(\d+)\s*business\s*days?$/);
+    if (bm) return { kind: 'in', n: +bm[1], unit: 'business days' };
+    bm = w.match(/^(?:-\s*)?(\d+)\s*business\s*days?(?:\s+ago)?$/);
+    if (bm) return { kind: 'ago', n: +bm[1], unit: 'business days' };
     if (w === 'tomorrow' || w === '+1d' || w === '+1 day') return { kind: 'tomorrow' };
     if (w === 'yesterday' || w === '-1d' || w === '-1 day') return { kind: 'yesterday' };
     let m = w.match(/^(?:in\s+|\+\s*)?(\d+)\s*([a-z]+)$/i) || when.trim().match(/^\+\s*(\d+)\s*([A-Za-z]+)$/);
@@ -1264,9 +1671,11 @@
       case 'next': return `next ${f.day.toLowerCase()}`;
       case 'last': return `last ${f.day.toLowerCase()}`;
       case 'custom': return (f.text || '').trim();
+      case 'from': return `from ${(f.label || 'Date').replace(/[|)@]/g, '')}${f.n ? ` ${f.dir === 'before' ? '-' : '+'}${f.n} ${f.unit}` : ''}`;
     }
     return '';
   }
+  const withZone = (when, zone) => (zone ? (when ? when + ' ' : '') + '@' + zone : when);
 
   /** The date & time picker. Resolves with a [[%d(...)]] macro, or null. */
   function dateDialog(existing) {
@@ -1275,8 +1684,8 @@
       const presetIndex = DATE_PRESETS.findIndex((p) => p.fmt === init.fmt);
       const f = whenFields(init.when);
       const state = {
-        kind: f.kind || '', n: f.n || 1, unit: f.unit || 'days', day: f.day || 'Monday', text: f.text || '',
-        fmt: init.fmt, custom: presetIndex < 0,
+        kind: f.kind || '', n: f.n != null ? f.n : 1, unit: f.unit || 'days', day: f.day || 'Monday', text: f.text || '',
+        fmt: init.fmt, custom: presetIndex < 0, label: f.label || 'Start date', dir: f.dir || 'after', zone: f.zone || '',
       };
       const back = document.createElement('div');
       back.className = 'dlg-backdrop';
@@ -1295,6 +1704,11 @@
                 <select class="input" id="dd-unit">${UNITS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
                 <select class="input" id="dd-day">${WEEKDAYS.map((d) => `<option>${d}</option>`).join('')}</select>
                 <input class="input" id="dd-text" placeholder="e.g. +2 weeks, next friday, 3 days ago">
+                <input class="input" id="dd-label" placeholder="Fill-in question, e.g. Start date">
+                <select class="input" id="dd-dir"><option value="after">after it</option><option value="before">before it</option></select>
+              </div>
+              <div class="dd-zone"><span>Time zone</span>
+                <select class="input" id="dd-zone"><option value="">My time zone</option>${SH.extras.ZONES.map(([a, , n]) => `<option value="${a}">${esc(n)} (${a})</option>`).join('')}</select>
               </div>
 
               <div class="dd-section">How it looks</div>
@@ -1317,8 +1731,10 @@
       document.body.appendChild(back);
       const q = (sel) => back.querySelector(sel);
 
-      const whenNow = () => whenText(state);
-      const baseDate = () => core.shiftDate(new Date(), whenNow());
+      const whenNow = () => withZone(whenText(state), state.zone);
+      const sampleForm = () => (state.kind === 'from' ? { [String(state.label).toLowerCase()]: core.formatDate(core.shiftDate(new Date(), '+7d'), 'YYYY-MM-DD') } : {});
+      let zoneOpts = {};
+      const baseDate = () => { const r = core.resolveDate(new Date(), whenNow(), { form: sampleForm(), holidays: data.settings.holidays }); zoneOpts = r.opts; return r.date; };
 
       const renderPresets = () => {
         const d = baseDate();
@@ -1334,15 +1750,18 @@
       };
       const update = () => {
         const k = state.kind;
-        q('#dd-n').hidden = !(k === 'in' || k === 'ago');
-        q('#dd-unit').hidden = !(k === 'in' || k === 'ago');
+        q('#dd-n').hidden = !(k === 'in' || k === 'ago' || k === 'from');
+        q('#dd-unit').hidden = !(k === 'in' || k === 'ago' || k === 'from');
+        q('#dd-label').hidden = k !== 'from';
+        q('#dd-dir').hidden = k !== 'from';
+        q('#dd-n').min = k === 'from' ? 0 : 1;
         q('#dd-day').hidden = !(k === 'next' || k === 'last');
         q('#dd-text').hidden = k !== 'custom';
         q('#dd-builder').hidden = !state.custom;
         q('#dd-custom-on').checked = state.custom;
         renderPresets();
-        const shown = state.fmt.trim() ? core.formatDate(baseDate(), state.fmt) : '';
-        q('#dd-preview').textContent = shown || 'Pick a style';
+        const shown = state.fmt.trim() ? core.formatDate(baseDate(), state.fmt, zoneOpts) : '';
+        q('#dd-preview').textContent = (shown || 'Pick a style') + (state.kind === 'from' && shown ? '  (if ' + state.label + ' is a week from now)' : '');
       };
 
       q('#dd-kind').value = state.kind;
@@ -1351,9 +1770,15 @@
       q('#dd-day').value = state.day;
       q('#dd-text').value = state.text;
       q('#dd-fmt').value = state.fmt;
+      q('#dd-label').value = state.label;
+      q('#dd-dir').value = state.dir;
+      q('#dd-zone').value = state.zone;
+      q('#dd-label').addEventListener('input', (e) => { state.label = e.target.value; update(); });
+      q('#dd-dir').addEventListener('change', (e) => { state.dir = e.target.value; update(); });
+      q('#dd-zone').addEventListener('change', (e) => { state.zone = e.target.value; if (state.zone && !/z/.test(state.fmt) && /h|H/.test(state.fmt)) { state.fmt = state.fmt + ' z'; q('#dd-fmt').value = state.fmt; } update(); });
 
       q('#dd-kind').addEventListener('change', (e) => { state.kind = e.target.value; update(); });
-      q('#dd-n').addEventListener('input', (e) => { state.n = Math.max(1, parseInt(e.target.value, 10) || 1); update(); });
+      q('#dd-n').addEventListener('input', (e) => { state.n = Math.max(state.kind === 'from' ? 0 : 1, parseInt(e.target.value, 10) || 0); update(); });
       q('#dd-unit').addEventListener('change', (e) => { state.unit = e.target.value; update(); });
       q('#dd-day').addEventListener('change', (e) => { state.day = e.target.value; update(); });
       q('#dd-text').addEventListener('input', (e) => { state.text = e.target.value; update(); });
@@ -1406,7 +1831,7 @@
   function bindSettings() {
     $('#set-hotkey').addEventListener('change', (e) => { data.settings.hotkey = e.target.value; flush(); renderSide(); });
     // My info
-    $('#me-grid').innerHTML = ME_FIELDS.map((f) => `<label class="field"><span>${esc(f.label)}</span><input class="input" data-me="${f.key}" placeholder="${esc(f.ph)}"></label>`).join('');
+    $('#me-grid').innerHTML = ME_FIELDS.map((f) => `<label class="field"><span>${esc(f.label)}</span><input class="input" data-me="${f.key}"></label>`).join('');
     $('#me-grid').addEventListener('input', (e) => {
       const k = e.target.dataset.me;
       if (!k) return;
@@ -1457,6 +1882,63 @@
     $('#set-typos').addEventListener('change', (e) => { data.settings.autocorrect = e.target.checked; flush(); renderSettings(); });
     $('#set-builtin').addEventListener('change', (e) => { data.settings.builtInTypos = e.target.checked; flush(); });
     $('#set-sugg').addEventListener('change', (e) => { data.settings.suggestions = e.target.checked; flush(); });
+    const flag = (id, key) => $(id).addEventListener('change', (e) => { data.settings[key] = e.target.checked; flush(); });
+    flag('#set-symbols', 'symbols');
+    flag('#set-emoji', 'emoji');
+    flag('#set-blanks', 'blankWarning');
+    flag('#set-clips', 'clipHistory');
+    flag('#set-sitefirst', 'siteFirst');
+    flag('#set-ticketlinks', 'ticketLinks');
+    $('#set-snbase').addEventListener('change', (e) => {
+      data.settings.snBase = e.target.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+      e.target.value = data.settings.snBase;
+      flush();
+    });
+    $('#pause-btn').addEventListener('click', async () => {
+      const until = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
+      const paused = until > Date.now();
+      chrome.runtime.sendMessage({ type: 'pause', minutes: paused ? 0 : 60 }, () => { void chrome.runtime.lastError; renderSettings(); });
+      toast(paused ? 'SnipHawk is back on' : 'Paused for an hour');
+    });
+    // Holidays
+    $('#holiday-add').addEventListener('click', () => {
+      const v = $('#holiday-date').value;
+      if (!v) return;
+      data.settings.holidays = [...new Set([...(data.settings.holidays || []), v])].sort();
+      flush();
+      renderSettings();
+    });
+    $('#holiday-us').addEventListener('click', () => {
+      const y = new Date().getFullYear();
+      data.settings.holidays = [...new Set([...(data.settings.holidays || []), ...usHolidays(y), ...usHolidays(y + 1)])].sort();
+      flush();
+      renderSettings();
+      toast('Added US federal holidays for ' + y + ' and ' + (y + 1));
+    });
+    $('#holiday-clear').addEventListener('click', () => {
+      const today = core.formatDate(new Date(), 'YYYY-MM-DD');
+      data.settings.holidays = (data.settings.holidays || []).filter((d) => d >= today);
+      flush();
+      renderSettings();
+    });
+    $('#holidays').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-d]');
+      if (!b) return;
+      data.settings.holidays = data.settings.holidays.filter((d) => d !== b.dataset.d);
+      flush();
+      renderSettings();
+    });
+    // PIN
+    $('#pin-set').addEventListener('click', async () => { if (data.settings.pinHash && !(await askPin())) return; await setPinDialog(); renderSettings(); });
+    $('#pin-remove').addEventListener('click', async () => {
+      if (!(await askPin())) return;
+      const ok = await dialog({ title: 'Remove the PIN?', danger: true, okText: 'Remove', message: 'Private snippets will show their text again.' });
+      if (!ok) return;
+      data.settings.pinHash = '';
+      data.settings.pinSalt = '';
+      await flush();
+      renderSettings(); renderList();
+    });
     $('#typo-add').addEventListener('click', () => {
       const w = $('#typo-wrong').value.trim();
       const r = $('#typo-right').value.trim();
@@ -1567,6 +2049,22 @@
     $('#set-typos').checked = st.autocorrect !== false;
     $('#set-builtin').checked = st.builtInTypos !== false;
     $('#set-sugg').checked = st.suggestions !== false;
+    $('#set-symbols').checked = st.symbols !== false;
+    $('#set-emoji').checked = st.emoji !== false;
+    $('#set-blanks').checked = st.blankWarning !== false;
+    $('#set-clips').checked = st.clipHistory !== false;
+    $('#set-sitefirst').checked = st.siteFirst !== false;
+    $('#set-ticketlinks').checked = st.ticketLinks !== false;
+    if (document.activeElement !== $('#set-snbase')) $('#set-snbase').value = st.snBase || '';
+    $('#holidays').innerHTML = (st.holidays || []).map((d) => `<span class="pair">${esc(core.formatDate(new Date(d + 'T12:00:00'), 'ddd, MMM D, YYYY'))}<button data-d="${esc(d)}" title="Remove">${icon('x')}</button></span>`).join('') ||
+      '<span class="hint">No days off added.</span>';
+    $('#pin-status').textContent = st.pinHash ? 'A PIN is set. Private snippets show dots until you enter it.' : 'No PIN yet. You\'ll set one the first time you make a snippet private.';
+    $('#pin-set').textContent = st.pinHash ? 'Change PIN' : 'Set PIN';
+    $('#pin-remove').hidden = !st.pinHash;
+    chrome.storage.local.get('sh_paused_until', (g) => {
+      const paused = (g.sh_paused_until || 0) > Date.now();
+      $('#pause-btn').textContent = paused ? 'Turn back on (paused until ' + core.formatDate(new Date(g.sh_paused_until), 'h:mm A') + ')' : 'Pause for an hour';
+    });
     $('#typo-sub').hidden = st.autocorrect === false;
     $('#typo-own').hidden = st.autocorrect === false;
     $('#typo-count').textContent = Object.keys(core.TYPOS).length + ' common typos and missing apostrophes (dont → don\'t).';
@@ -1634,12 +2132,41 @@
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `SnipHawk-backup-${core.formatDate(new Date(), 'YYYY-MM-DD')}.json`;
+      chrome.storage.local.set({ sh_last_export: Date.now() });
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       toast('Backup downloaded');
     });
     $('#import').addEventListener('click', () => $('#import-file').click());
     $('#import-pack').addEventListener('click', () => $('#import-file').click());
+    $('#import-sheet').addEventListener('click', () => $('#sheet-file').click());
+    $('#sheet-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importSheet(f); });
+    $('#subscribe-pack').addEventListener('click', subscribeDialog);
+    $$('#set-autobackup button').forEach((b) => b.addEventListener('click', async () => {
+      data.settings.autoBackup = b.dataset.v;
+      await flush();
+      renderBackupInfo();
+      if (b.dataset.v !== 'off') chrome.runtime.sendMessage({ type: 'backupNow' }, () => { void chrome.runtime.lastError; renderBackupInfo(); });
+    }));
+    $('#backup-now').addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'backupNow' }, (r) => {
+        void chrome.runtime.lastError;
+        if (r && r.ok) toast('Saved ' + r.file + ' in Downloads/SnipHawk backups'); else toast('Couldn\'t save a backup' + (r && r.error ? ': ' + r.error : ''), 'error');
+        renderBackupInfo();
+      });
+    });
+    $('#subs').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      const id = b.closest('.sub').dataset.f;
+      if (b.dataset.act === 'check') return checkPackNow(id);
+      const f = data.folders.find((x) => x.id === id);
+      f.pack = { ...f.pack, url: '' };
+      await flush();
+      renderBackupInfo();
+      renderFolders();
+      toast('It won\'t update from the link anymore');
+    });
     $('#stats-reset').addEventListener('click', async () => {
       const ok = await dialog({ title: 'Reset the counts?', danger: true, okText: 'Reset', message: 'Usage counts and time saved start again from zero. Your snippets aren\'t touched.' });
       if (!ok) return;
@@ -1789,8 +2316,18 @@
 
   /* ---------------------------------------------------------------- help */
 
+  /** US federal holidays (with the weekday they're observed on). */
+  function usHolidays(y) {
+    const d = (m, day) => new Date(y, m, day);
+    const nth = (m, wd, n) => { const x = new Date(y, m, 1); x.setDate(1 + ((wd - x.getDay() + 7) % 7) + (n - 1) * 7); return x; };
+    const last = (m, wd) => { const x = new Date(y, m + 1, 0); x.setDate(x.getDate() - ((x.getDay() - wd + 7) % 7)); return x; };
+    const observed = (x) => { const o = new Date(x); if (o.getDay() === 6) o.setDate(o.getDate() - 1); if (o.getDay() === 0) o.setDate(o.getDate() + 1); return o; };
+    return [observed(d(0, 1)), nth(0, 1, 3), nth(1, 1, 3), last(4, 1), observed(d(5, 19)), observed(d(6, 4)), nth(8, 1, 1),
+      nth(9, 1, 2), observed(d(10, 11)), nth(10, 4, 4), observed(d(11, 25))].map((x) => core.formatDate(x, 'YYYY-MM-DD'));
+  }
+
   function meRow(k, v) {
-    return `<div class="me-row" data-key="${esc(k)}"><input class="input me-k" placeholder="Name, e.g. extension" value="${esc(k)}">
+    return `<div class="me-row" data-key="${esc(k)}"><input class="input me-k" placeholder="Name" value="${esc(k)}">
       <input class="input me-v" placeholder="Value" value="${esc(v)}"><button class="btn sm icon ghost" data-del title="Remove">${icon('x')}</button></div>`;
   }
 
@@ -1833,6 +2370,10 @@
     const quiet = data.snippets.filter((x) => { const r = (st.snippets || {})[x.id]; return !r || now - r.last > 60 * 86400000; }).slice(0, 12);
     const lk = core.makeLookup(data.snippets, data.settings.caseSensitive);
     const since = st.since ? core.formatDate(new Date(st.since), 'MMMM D, YYYY') : '';
+    const dupes = findDuplicates();
+    const pool = data.snippets.filter((x) => !x.private && core.isActive(x));
+    const dayNum = Math.floor(Date.now() / 864e5);
+    const tip = pool.length ? pool[dayNum % pool.length] : null;
 
     $('#insights').innerHTML = `
       <div class="stat-tiles">
@@ -1853,6 +2394,16 @@
           <button class="btn sm ghost" data-act="dismiss">Not useful</button></div>`).join('')}</div></div>` :
         `<div class="card"><h2>${icon('spark')}Suggested snippets</h2><p class="hint">${data.settings.suggestions === false ? 'Smart suggestions are off (Settings → Typing helpers).' : 'Nothing yet. When you type the same sentence a few times, it shows up here.'}</p></div>`}
       <div class="ins-grid">
+        <div class="card"><h2>${icon('target')}Practice</h2>
+          <p class="hint" style="margin-top:-4px">A quick quiz: see a snippet's text, type its abbreviation. The fastest way to remember them.</p>
+          <button class="btn primary" id="practice-go">${icon('target')}Start practicing</button>
+          ${tip ? `<div class="tod"><small>Snippet of the day</small><div><code>${esc(tip.name)}</code> ${esc(core.humanize(tip.body, lk).slice(0, 80))}</div></div>` : ''}
+        </div>
+        <div class="card"><h2>${icon('layers')}Possible duplicates</h2>
+          ${dupes.length ? `<p class="hint" style="margin-top:-4px">These say the same or nearly the same thing.</p><div class="quiet">${dupes.map((d) => `<div class="dupe"><button class="quiet-item" data-open="${esc(d.a.id)}"><code>${esc(d.a.name)}</code></button><span class="hint">${d.score === 1 ? 'same as' : Math.round(d.score * 100) + '% like'}</span><button class="quiet-item" data-open="${esc(d.b.id)}"><code>${esc(d.b.name)}</code></button></div>`).join('')}</div>` : '<p class="hint">No duplicates found.</p>'}
+        </div>
+      </div>
+      <div class="ins-grid">
         <div class="card"><h2>${icon('snippets')}Most used</h2>
           ${top.length ? `<table class="tbl"><tr><th>Snippet</th><th>Used</th><th>Saved</th><th>Last</th></tr>${top.map((r) => `<tr data-open="${esc(r.s.id)}"><td><code>${esc(r.s.name)}</code></td><td>${r.uses}</td><td>${timeText(r.saved)}</td><td>${agoText(r.last)}</td></tr>`).join('')}</table>` : '<p class="hint">Use a snippet and it shows up here.</p>'}
         </div>
@@ -1862,6 +2413,7 @@
         </div>
       </div>`;
 
+    $('#practice-go').addEventListener('click', practice);
     $$('#insights [data-open]').forEach((el) => el.addEventListener('click', () => {
       selectedId = el.dataset.open;
       folderFilter = 'all';
@@ -1892,129 +2444,304 @@
     $('#nav-sugg').textContent = n;
   }
 
+  /* ------------------------------------------------------- backups and subs */
+
+  async function renderBackupInfo() {
+    $$('#set-autobackup button').forEach((b) => b.classList.toggle('on', b.dataset.v === (data.settings.autoBackup || 'weekly')));
+    const info = (await chrome.storage.local.get('sh_backups')).sh_backups;
+    $('#backup-last').textContent = info && info.last ? core.formatDate(new Date(info.last), 'dddd, MMMM D [at] h:mm A') + ' · Downloads/SnipHawk backups' : 'Never';
+    const subs = data.folders.filter((f) => f.pack && f.pack.url);
+    $('#subs-card').hidden = !subs.length;
+    $('#subs').innerHTML = subs.map((f) => `<div class="sub" data-f="${esc(f.id)}">${icon('package')}
+      <div><b>${esc(f.name)}</b> <span class="ftag">v${f.pack.version || 1}</span><small>${esc(f.pack.url)}</small>
+      <small class="${f.pack.error ? 'err' : ''}">${f.pack.error ? 'Last check failed: ' + esc(f.pack.error) : f.pack.checked ? 'Checked ' + esc(core.formatDate(new Date(f.pack.checked), 'MMM D [at] h:mm A')) : ''}</small></div>
+      <button class="btn sm" data-act="check">Check now</button><button class="btn sm ghost" data-act="stop">Stop updates</button></div>`).join('');
+  }
+
+  async function checkPackNow(folderId) {
+    toast('Checking for updates…');
+    const res = await new Promise((r) => chrome.runtime.sendMessage({ type: 'checkPacks', folderId }, (x) => { void chrome.runtime.lastError; r(x || {}); }));
+    data = await store.load();
+    renderAll();
+    renderBackupInfo();
+    const r = (res.results || [])[0];
+    if (!r) return;
+    if (r.error) toast('Couldn\'t update: ' + r.error, 'error');
+    else toast(r.added || r.updated ? `${r.added} added, ${r.updated} updated${r.kept ? `, ${r.kept} kept as you changed them` : ''}` : 'Already up to date');
+  }
+
+  async function subscribeDialog() {
+    const url = await dialog({
+      title: 'Add a pack from a link', icon: 'link', okText: 'Add',
+      message: 'Paste the link to a SnipHawk pack file, for example on a shared drive, SharePoint or GitHub. SnipHawk checks it once a day and adds updates, keeping snippets you changed yourself. Links that need you to be signed in work when you are signed in in this browser.',
+      input: { label: 'Link to the pack file', placeholder: 'https://…/Team replies (SnipHawk pack).json', validate: (v) => (/^https?:\/\/\S+$/i.test(v) ? null : 'Use a full link starting with https://') },
+    });
+    if (!url) return;
+    let file;
+    try {
+      const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
+      if (!res.ok) throw new Error('The link answered ' + res.status + '.');
+      file = await res.json();
+      if (!SH.packs.isPack(file)) throw new Error('That link isn\'t a SnipHawk pack file.');
+    } catch (e) {
+      dialog({ title: 'That pack couldn\'t be added', danger: true, message: e.message || String(e), buttons: [{ text: 'OK', value: true, primary: true }] });
+      return;
+    }
+    await importPackFile(file, url);
+  }
+
+  /* ----------------------------------------------------- Excel/CSV import */
+
+  async function importSheet(file) {
+    let list;
+    try {
+      list = SH.sheet.rowsToSnippets(await SH.sheet.readSheetFile(file));
+    } catch (e) {
+      dialog({ title: 'That file couldn\'t be read', danger: true, message: e.message || String(e), buttons: [{ text: 'OK', value: true, primary: true }] });
+      return;
+    }
+    if (!list.length) {
+      dialog({ title: 'No snippets found', icon: 'grid', message: 'Put one snippet per row: the abbreviation in column A and the text in column B. A first row with titles like Abbreviation, Text, Folder, Tags, Note works too.', buttons: [{ text: 'OK', value: true, primary: true }] });
+      return;
+    }
+    const clashes = list.filter((x) => data.snippets.some((y) => y.name.toLowerCase() === x.name.toLowerCase()));
+    const choice = await dialog({
+      title: `Import ${list.length} snippet${list.length === 1 ? '' : 's'}?`, icon: 'grid',
+      message: `From ${file.name}: ${list.slice(0, 4).map((x) => x.name).join(', ')}${list.length > 4 ? '…' : ''}.${clashes.length ? ` ${clashes.length} already exist${clashes.length === 1 ? 's' : ''} (${clashes.slice(0, 3).map((x) => x.name).join(', ')}${clashes.length > 3 ? '…' : ''}).` : ''}`,
+      buttons: clashes.length ? [
+        { text: 'Cancel', value: null },
+        { text: 'Skip those', value: 'skip' },
+        { text: 'Update them', value: 'update', primary: true },
+      ] : [{ text: 'Cancel', value: null }, { text: 'Import', value: 'add', primary: true }],
+    });
+    if (!choice) return;
+    const folderFor = (name) => {
+      if (!name) return null;
+      let f = data.folders.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (!f) { f = { id: 'f_' + store.uid(), name }; data.folders.push(f); }
+      return f.id;
+    };
+    let added = 0;
+    let updated = 0;
+    for (const x of list) {
+      const ex = data.snippets.find((y) => y.name.toLowerCase() === x.name.toLowerCase());
+      if (ex) {
+        if (choice !== 'update') continue;
+        ex.body = x.body; delete ex.html; ex.updated = Date.now();
+        if (x.tags.length) ex.tags = x.tags;
+        if (x.note) ex.note = x.note;
+        updated++;
+        continue;
+      }
+      const s = { id: store.uid(), name: x.name, body: x.body, folderId: folderFor(x.folder), updated: Date.now() };
+      if (x.tags.length) s.tags = x.tags;
+      if (x.note) s.note = x.note;
+      data.snippets.push(s);
+      added++;
+    }
+    await flush('Before importing ' + file.name);
+    folderFilter = 'all';
+    renderAll();
+    showView('snippets');
+    toast(`${added} added${updated ? `, ${updated} updated` : ''}`);
+  }
+
+  /* ----------------------------------------------------------- duplicates */
+
+  function findDuplicates() {
+    const words = (s) => new Set((s.html ? rich.htmlToText(s.html) : s.body).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2));
+    const sets = data.snippets.filter((s) => s.body.trim().length >= 12).map((s) => ({ s, w: words(s), key: core.phraseKey(s.body) }));
+    const pairs = [];
+    for (let i = 0; i < sets.length; i++) {
+      for (let j = i + 1; j < sets.length; j++) {
+        const a = sets[i];
+        const b = sets[j];
+        let same = 0;
+        if (a.key === b.key) { pairs.push({ a: a.s, b: b.s, score: 1 }); continue; }
+        if (!a.w.size || !b.w.size) continue;
+        a.w.forEach((w) => { if (b.w.has(w)) same++; });
+        const score = same / (a.w.size + b.w.size - same);
+        if (score >= 0.8) pairs.push({ a: a.s, b: b.s, score });
+      }
+    }
+    return pairs.sort((x, y) => y.score - x.score).slice(0, 12);
+  }
+
+  /* -------------------------------------------------------------- practice */
+
+  async function practice() {
+    const pool = data.snippets.filter((s) => !s.private && core.isActive(s) && s.body.trim()).sort(() => Math.random() - 0.5).slice(0, 10);
+    if (pool.length < 2) { toast('Add a few snippets first', 'error'); return; }
+    let i = 0;
+    let right = 0;
+    const lk = core.makeLookup(data.snippets, data.settings.caseSensitive);
+    const back = document.createElement('div');
+    back.className = 'dlg-backdrop';
+    back.innerHTML = `<div class="dlg practice" role="dialog" aria-modal="true"><div class="dlg-body"><div class="dlg-icon">${icon('target')}</div>
+      <div style="flex:1;min-width:0"><h3>Practice your abbreviations</h3><p id="pr-count"></p>
+      <div class="pr-text" id="pr-text"></div>
+      <label class="field"><span>Its abbreviation</span><input class="input ed-name" id="pr-in" autocomplete="off" spellcheck="false"></label>
+      <div class="pr-msg" id="pr-msg"></div></div></div>
+      <div class="dlg-actions"><button class="btn" data-a="skip">Show me</button><button class="btn" data-a="close">Done</button><button class="btn primary" data-a="check">Check</button></div></div>`;
+    document.body.appendChild(back);
+    const q = (x) => back.querySelector(x);
+    let answered = false;
+    const show = () => {
+      if (i >= pool.length) {
+        q('#pr-text').textContent = `You got ${right} of ${pool.length}. ${right === pool.length ? 'Perfect!' : right >= pool.length * 0.7 ? 'Nice work!' : 'Keep at it, it gets quick.'}`;
+        q('#pr-in').parentElement.hidden = true;
+        q('[data-a=skip]').hidden = true;
+        q('[data-a=check]').hidden = true;
+        q('#pr-msg').textContent = '';
+        q('#pr-count').textContent = 'All done';
+        return;
+      }
+      answered = false;
+      q('#pr-count').textContent = `${i + 1} of ${pool.length} · ${right} right so far`;
+      q('#pr-text').textContent = core.humanize(pool[i].body, lk).slice(0, 220);
+      q('#pr-in').value = '';
+      q('#pr-msg').textContent = '';
+      q('#pr-msg').className = 'pr-msg';
+      q('#pr-in').focus();
+    };
+    const check = () => {
+      if (answered) { i++; show(); return; }
+      const v = q('#pr-in').value.trim();
+      const s = pool[i];
+      const ok = data.settings.caseSensitive ? v === s.name : v.toLowerCase() === s.name.toLowerCase();
+      answered = true;
+      if (ok) right++;
+      q('#pr-msg').className = 'pr-msg ' + (ok ? 'good' : 'bad');
+      q('#pr-msg').textContent = ok ? 'Right! Press Enter for the next one.' : `It's “${s.name}”. Press Enter for the next one.`;
+    };
+    const close = () => { back.remove(); document.removeEventListener('keydown', onKey, true); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      if (e.key === 'Enter') { e.preventDefault(); if (i < pool.length) check(); else close(); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    q('[data-a=check]').addEventListener('click', check);
+    q('[data-a=skip]').addEventListener('click', () => { if (!answered) { q('#pr-in').value = ''; check(); } else { i++; show(); } });
+    q('[data-a=close]').addEventListener('click', close);
+    show();
+  }
+
+  /* --------------------------------------------------------- starter packs */
+
+  const STARTERS = {
+    servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve, follow up, call and voicemail notes, password reset, closing soon', list: [
+      ['snack', 'Hi [[%field(Caller|first)]],\n\nThank you for contacting [[%me(team)]]. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n[[%me(name)]]'],
+      ['snres', 'Hi [[%field(Caller|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n[[%me(name)]]'],
+      ['snfu', 'Hi [[%field(Caller|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
+      ['sncall', '[[%d(M/D/YYYY h:mm A)]] – Spoke with [[%field(Caller)]]: %summary%'],
+      ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
+      ['snpw', '[[%set(Short description)]]Password reset\n[[%set(Description)]][[%field(Caller)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
+      ['sn3', 'Hi [[%field(Caller|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 business days, on [[%d(dddd, MMMM D|+3 business days)]]. Reply any time before then if you still need help.\n\nThanks,\n[[%me(name)]]'],
+    ] },
+    onboarding: { name: 'IT onboarding', icon: 'user', blurb: 'Welcome email, accounts ready, laptop shipped, first-day checklist, temporary password', list: [
+      ['obwelcome', 'Hi [[%input(New hire first name)]],\n\nWelcome to [[%me(company)]]! I\'m [[%me(first)]] from IT, and I\'ll help get you set up before your first day on [[%datefield(Start date|dddd, MMMM D)]].\n\nYour laptop will ship by [[%d(dddd, MMMM D|from Start date -3 business days)]]. If you have any questions before then, just reply to this email.\n\nThanks,\n[[%me(name)]]\n[[%me(title)]]'],
+      ['obship', 'Hi [[%input(First name)]],\n\nYour [[%choice(Device|laptop|laptop and monitor|replacement laptop|accessories)]] shipped today with [[%choice(Carrier|UPS|FedEx|USPS)]]. You can track it here: [[%track(Tracking number)]]\n\nIt should arrive in about [[%choice(Days|2|3|5)]] business days. Please reply once it arrives.\n\nThanks,\n[[%me(name)]]'],
+      ['obaccounts', 'Hi [[%input(First name)]],\n\nYour accounts are ready:\n- Username: [[%input(Username)]]\n- Email: [[%input(Email)]]\n[[%if(Temporary password)]]- Your temporary password will be sent separately. You\'ll be asked to change it the first time you sign in.\n[[%endif]]\nOn your first day, sign in and set up multi-factor authentication when asked.\n\nThanks,\n[[%me(name)]]'],
+      ['obtemp', '[[%password(16)]]'],
+      ['obday1', 'First-day checklist for [[%input(Name)]] ([[%datefield(Start date|MMM D)]]):\n- [ ] Laptop powered on and signed in\n- [ ] Multi-factor authentication set up\n- [ ] Email and calendar working\n- [ ] Teams signed in\n- [ ] VPN tested\n- [ ] Printer added\n- [ ] Questions answered'],
+      ['obreturn', 'Hi [[%input(First name)]],\n\nPlease send back your [[%choice(Device|laptop|laptop and charger|monitor)]] by [[%d(dddd, MMMM D|+5 business days)]]. A prepaid label is attached; just drop the box at any [[%choice(Carrier|UPS|FedEx)]] location.\n\nThanks,\n[[%me(name)]]'],
+    ] },
+    email: { name: 'Email replies', icon: 'snippets', blurb: 'Greetings, thanks, follow-ups, out of office, meeting times, sign-offs', list: [
+      ['ehi', '[[%greeting]] [[%input(Name)]],\n\n'],
+      ['ety', 'Thank you for reaching out. [[%pick]]I\'ll look into this and get back to you shortly.[[%or]]I\'m on it and will follow up soon.[[%or]]I\'ll take a look and let you know what I find.[[%endpick]]'],
+      ['efu', 'Hi [[%input(Name)]],\n\nJust following up on my email from [[%d(dddd|last friday)]]. [[%input(Question)]]\n\nThanks!'],
+      ['eooo', 'Thanks for your email. I\'m out of the office until [[%datefield(Back on|dddd, MMMM D)]] with limited access to email. [[%if(Urgent contact)]]For anything urgent, please contact [[%input(Urgent contact)]].[[%endif]]'],
+      ['emeet', 'Would [[%d(dddd, MMMM D [at] h:00 A|next business day)]] ([[%d(h:00 A z|next business day @PT)]]) work for a quick call?'],
+      ['ebye', '[[%if(day=Friday)]]Have a great weekend![[%else]]Thanks![[%endif]]\n[[%me(name)]]'],
+    ] },
+    teams: { name: 'Teams & Outlook', icon: 'speech', blurb: 'Quick chat replies, status updates, meeting notes', list: [
+      ['tbrb', 'Be right back, give me [[%choice(Minutes|5|10|15)]] minutes.'],
+      ['tlook', 'Looking into it now 👀'],
+      ['tdone', 'All done ✅ Let me know if anything else comes up.'],
+      ['tcall', 'Can you jump on a quick call?'],
+      ['tnotes', 'Meeting notes – [[%d(MMM D, YYYY)]]\n\nAttendees: %attendees%\n\nDecisions:\n- \n\nAction items:\n- '],
+      ['tstatus', 'Status update ([[%d(dddd)]]):\n- Done: %done%\n- Working on: %doing%\n- Blocked: none'],
+    ] },
+  };
+
+  async function addStarter(key) {
+    const st = STARTERS[key];
+    let folder = data.folders.find((f) => f.name === st.name && !f.parentId);
+    if (!folder) { folder = { id: 'f_' + store.uid(), name: st.name }; data.folders.push(folder); }
+    let added = 0;
+    for (const [name, body] of st.list) {
+      if (data.snippets.some((x) => x.name.toLowerCase() === name)) continue;
+      data.snippets.push({ id: store.uid(), name, body, folderId: folder.id, updated: Date.now() });
+      added++;
+    }
+    await flush(`Before adding ${st.name} starter snippets`);
+    folderFilter = folder.id;
+    selectedId = (data.snippets.find((x) => x.folderId === folder.id) || {}).id || null;
+    renderAll();
+    showView('snippets');
+    toast(added ? `Added ${added} ${st.name} snippets` : 'You already have them');
+  }
+
   /* --------------------------------------------------------------- packs */
 
   const packSig = (x) => core.hash(JSON.stringify([x.name, x.body, x.html || '', x.variants || []]));
 
   async function exportPack(folderId) {
     const f = data.folders.find((x) => x.id === folderId);
-    const list = data.snippets.filter((x) => x.folderId === folderId);
+    const ids = folderAndChildren(folderId);
+    const list = data.snippets.filter((x) => ids.has(x.folderId));
     if (!list.length) { toast('That folder is empty', 'error'); return; }
     const mine = f.pack && f.pack.mine;
     const name = await dialog({
       title: `Share “${f.name}” as a pack`, icon: 'package', okText: 'Download pack',
-      message: `${list.length} snippet${list.length === 1 ? '' : 's'}. Send the file to teammates; they add it in Backup & restore → Add a snippet pack. Share it again after changes and their copies update, keeping anything they changed themselves.${mine ? ` This will be version ${(f.pack.version || 1) + 1}.` : ''}`,
+      message: `${list.length} snippet${list.length === 1 ? '' : 's'}${ids.size > 1 ? ', including the folders inside it' : ''}. Send the file to teammates (or put it on a shared drive and they add it by link). Share it again after changes and their copies update, keeping anything they changed themselves.${mine ? ` This will be version ${(f.pack.version || 1) + 1}.` : ''}`,
       input: { label: 'Pack name', value: f.pack ? f.pack.name : f.name, validate: (v) => !v ? 'Give the pack a name.' : null },
     });
     if (!name) return;
     const pack = {
       id: f.pack && f.pack.id ? f.pack.id : 'pk_' + store.uid(),
       name,
-      version: mine ? (f.pack.version || 1) + 1 : (f.pack && f.pack.version ? f.pack.version + 1 : 1),
+      version: f.pack ? (f.pack.version || 1) + 1 : 1,
       author: (data.settings.me || {}).name || '',
       updated: new Date().toISOString(),
     };
-    f.pack = { ...pack, mine: true };
+    f.pack = { ...(f.pack || {}), ...pack, mine: true };
     await flush();
-    const file = {
-      app: 'SnipHawk', type: 'sniphawk-pack', pack,
-      snippets: list.map((x) => {
-        const o = { key: x.pack && x.pack.key ? x.pack.key : x.id, name: x.name, body: x.body };
-        if (x.html) o.html = x.html;
-        if (x.variants) o.variants = x.variants;
-        if (x.activeFrom) o.activeFrom = x.activeFrom;
-        if (x.activeTo) o.activeTo = x.activeTo;
-        if (x.activeYearly) o.activeYearly = true;
-        return o;
-      }),
-    };
+    const file = SH.packs.buildPack(data, folderId, pack);
     const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${name.replace(/[\\/:*?"<>|]+/g, '-')} (SnipHawk pack v${pack.version}).json`;
+    a.download = `${name.replace(/[\\/:*?"<>|]+/g, '-')} (SnipHawk pack).json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     renderFolders();
     toast(`Pack v${pack.version} downloaded`);
   }
 
-  async function importPack(file) {
+  async function importPack(file) { return importPackFile(file, ''); }
+
+  async function importPackFile(file, url) {
     const p = file.pack || {};
-    if (!p.id || !Array.isArray(file.snippets)) throw new Error('This pack file is incomplete.');
-    let folder = data.folders.find((x) => x.pack && x.pack.id === p.id);
-    const isUpdate = !!folder;
-    if (folder && folder.pack.version >= p.version && !folder.pack.mine) {
-      const again = await dialog({ title: 'You already have this version', icon: 'package', okText: 'Add again anyway', message: `“${p.name}” version ${folder.pack.version} is already added.` });
+    const existing = data.folders.find((x) => x.pack && x.pack.id === p.id);
+    if (existing && existing.pack.version >= p.version && !existing.pack.mine && !url) {
+      const again = await dialog({ title: 'You already have this version', icon: 'package', okText: 'Add again anyway', message: `“${p.name}” version ${existing.pack.version} is already added.` });
       if (!again) return;
     }
-    if (!folder) {
-      folder = { id: 'f_' + store.uid(), name: p.name || 'Snippet pack' };
-      data.folders.push(folder);
-    }
-    folder.pack = { id: p.id, name: p.name, version: p.version || 1, author: p.author || '', updated: p.updated || '', mine: !!(folder.pack && folder.pack.mine) };
-    let added = 0, updated = 0, kept = 0;
-    const clashes = [];
-    for (const ps of file.snippets) {
-      if (!ps || typeof ps.name !== 'string') continue;
-      const incoming = store.normalize({ snippets: [ps] }).snippets[0];
-      delete incoming.id;
-      const sig = packSig(incoming);
-      const existing = data.snippets.find((x) => x.pack && x.pack.id === p.id && x.pack.key === ps.key);
-      if (!existing) {
-        if (data.snippets.some((x) => x.name.toLowerCase() === incoming.name.toLowerCase())) clashes.push(incoming.name);
-        data.snippets.push({ ...incoming, id: store.uid(), folderId: folder.id, updated: Date.now(), pack: { id: p.id, key: ps.key, base: sig } });
-        added++;
-      } else if (packSig(existing) === existing.pack.base) {
-        if (existing.pack.base !== sig) {
-          Object.assign(existing, { name: incoming.name, body: incoming.body, updated: Date.now() });
-          ['html', 'variants', 'activeFrom', 'activeTo', 'activeYearly'].forEach((k) => { if (incoming[k] !== undefined) existing[k] = incoming[k]; else delete existing[k]; });
-          existing.pack = { ...existing.pack, base: sig };
-          updated++;
-        }
-      } else {
-        kept++;
-      }
-    }
+    const r = SH.packs.mergePack(data, file, { url });
     await flush(`Before adding pack ${p.name}`);
-    folderFilter = folder.id;
+    folderFilter = r.folder.id;
     renderAll();
+    renderBackupInfo();
     showView('snippets');
     const parts = [];
-    if (added) parts.push(`${added} added`);
-    if (updated) parts.push(`${updated} updated`);
-    if (kept) parts.push(`${kept} kept as you changed them`);
+    if (r.added) parts.push(`${r.added} added`);
+    if (r.updated) parts.push(`${r.updated} updated`);
+    if (r.kept) parts.push(`${r.kept} kept as you changed them`);
     dialog({
-      title: `${isUpdate ? 'Updated' : 'Added'} “${p.name}” v${p.version || 1}`, icon: 'package',
-      message: (parts.join(', ') || 'Nothing changed') + '.' + (clashes.length ? ` Heads up: you already had snippets named ${clashes.slice(0, 5).join(', ')}, so only one of each will expand.` : ''),
+      title: `${r.isUpdate ? 'Updated' : 'Added'} “${p.name}” v${p.version || 1}`, icon: 'package',
+      message: (parts.join(', ') || 'Nothing changed') + '.' + (url ? ' It will update from the link every day.' : '') + (r.clashes.length ? ` Heads up: you already had snippets named ${r.clashes.slice(0, 5).join(', ')}, so only one of each will expand.` : ''),
       buttons: [{ text: 'OK', value: true, primary: true }],
     });
-  }
-
-  /** A folder of ready-made ServiceNow snippets to start from. */
-  async function addServiceNowStarter() {
-    let folder = data.folders.find((f) => f.name === 'ServiceNow');
-    if (!folder) { folder = { id: 'f_' + store.uid(), name: 'ServiceNow' }; data.folders.push(folder); }
-    const starter = [
-      ['snack', 'Hi [[%field(Caller|first)]],\n\nThank you for contacting the Service Desk. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n%your-name%'],
-      ['snres', 'Hi [[%field(Caller|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n%your-name%'],
-      ['snfu', 'Hi [[%field(Caller|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
-      ['sncall', '[[%d(M/D/YYYY h:mm A)]] – Spoke with [[%field(Caller)]]: %summary%'],
-      ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
-      ['snpw', 'Password reset[[%tab]][[%field(Caller)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
-      ['sn3', 'Hi [[%field(Caller|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 days, on [[%d(dddd, MMMM D|+3 days)]]. Reply any time before then if you still need help.\n\nThanks,\n%your-name%'],
-    ];
-    let added = 0;
-    for (const [name, body] of starter) {
-      if (data.snippets.some((x) => x.name.toLowerCase() === name)) continue;
-      data.snippets.push({ id: store.uid(), name, body, folderId: folder.id, updated: Date.now() });
-      added++;
-    }
-    await flush('Before adding ServiceNow starter snippets');
-    folderFilter = folder.id;
-    selectedId = (data.snippets.find((x) => x.folderId === folder.id) || {}).id || null;
-    renderAll();
-    showView('snippets');
-    toast(added ? `Added ${added} ServiceNow snippets` : 'You already have them');
   }
 
   function renderHelp() {
@@ -2032,7 +2759,10 @@
           ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
         </table>
         <p style="margin-top:12px">Work notes and comments are plain text, so formatted snippets go in as words there. Email and knowledge articles keep the formatting.</p>
-        <button class="btn" id="sn-starter">${icon('plus')}Add ServiceNow starter snippets</button></div>
+        </div>
+      <div class="card"><h2>${icon('package')}Starter snippets</h2>
+        <p>Ready-made folders to start from. Edit them however you like; your own snippets aren't touched.</p>
+        <div class="starters">${Object.entries(STARTERS).map(([k, v]) => `<button class="tile" data-starter="${k}">${icon(v.icon)}<b>${esc(v.name)}</b><small>${esc(v.blurb)}</small></button>`).join('')}</div></div>
       <div class="card"><h2>${icon('form')}Fill-in forms</h2>
         <p>A snippet can ask questions before it goes in. Use <b>Fill-in field</b> in the editor, or write them yourself:</p>
         <table>
@@ -2043,6 +2773,10 @@
           ${row('[[%if(Urgent)]]…[[%endif]]', 'A section that only appears when the Urgent box is ticked. Also <code>[[%if(Priority=High)]]</code>, and <code>[[%else]]</code> for the other case')}
         </table>
         <p style="margin-top:10px">Using the same question twice fills in the same answer in both places. Ctrl+Enter inserts, Esc cancels and leaves your abbreviation.</p></div>
+      <div class="card"><h2>${icon('form')}Filling whole forms</h2>
+        <p><code>[[%set(Category)]]Hardware</code> puts “Hardware” into the field labeled Category: text boxes get the text, dropdowns pick the matching choice and checkboxes tick for “yes”. Follow with more <code>[[%set(…)]]</code> steps, <code>[[%click(Save)]]</code> to press a button and <code>[[%wait(1)]]</code> to give the page a second. Right-click a filled-in form and choose <b>Save this form as a snippet</b> to make one automatically.</p></div>
+      <div class="card"><h2>${icon('keyboard')}Shortcuts and the picker</h2>
+        <p><b>${esc(data.settings.pickerHotkey || 'Ctrl+Shift+Space')}</b> opens the picker: favorites, this site's snippets and recent ones first. Type <code>:</code> for emoji and symbols, <code>#</code> for your recent copies, <code>&gt;</code> for commands. <b>Alt+Shift+T</b> opens text tools for the selected text (case, tidy, bullets, sort…), <b>Alt+Shift+P</b> pauses SnipHawk. Any snippet can have its own shortcut under <b>Snippet options</b>, or expand without the hotkey.</p></div>
       <div class="card"><h2>${icon('wand')}Typing helpers</h2>
         <p><b>Undo:</b> press Backspace right after a snippet expands to get your abbreviation back. <b>Suggestions:</b> start typing an abbreviation and matching snippets show under the cursor; Tab takes the first. <b>Typo fixer:</b> common typos are fixed when you finish a word, plus your own list. <b>Tips:</b> if you type out a snippet's text by hand, SnipHawk reminds you of its abbreviation. All of these can be switched off in Settings.</p></div>
       <div class="card"><h2>${icon('globe')}Site versions and seasonal snippets</h2>
@@ -2073,6 +2807,16 @@
         ${row('[[%greeting]]', 'Good morning, Good afternoon or Good evening, by the time of day')}
         ${row('[[%me(phone)]]', 'Your details from Settings → My info: name, first, last, title, email, phone, team, company, or your own. Add <code>|first</code> etc. for part of it')}
         ${row('[[%pick]]A[[%or]]B[[%endpick]]', 'Picks one wording at random (Mix it up)')}
+        ${row('[[%d(MMM D|in 3 business days)]]', 'Business days skip weekends and the days off in Settings → Dates')}
+        ${row('[[%d(h:mm A z|@PT)]]', 'A time in another time zone (ET, CT, MT, PT, AZ, AKT, HT, UTC…), like 7:00 AM PST')}
+        ${row('[[%d(MMM D|from Start date -3 days)]]', 'A date counted from a fill-in date question')}
+        ${row('[[%track(Tracking number)]]', 'A UPS, FedEx, USPS or DHL tracking link (asks for the number, or put the number in)')}
+        ${row('[[%password(16)]]', 'A new strong password each time. Also <code>(12|simple)</code> and <code>(16|words)</code>; <code>[[%guid]]</code> is a unique ID; <code>[[%random(1-100)]]</code> or <code>[[%random(a|b|c)]]</code>')}
+        ${row('[[%counter(asset|4)]]', 'A number that goes up by one each time: 0001, 0002…')}
+        ${row('[[%p2]] … [[%p10]]', 'Earlier copies: [[%p2]] is what you copied before the last thing')}
+        ${row('[[%ticketlink(Number)]]', 'A link to the ServiceNow record (set your address in Settings)')}
+        ${row('[[5 GB in MB =]]', 'Unit conversions: data, length, weight, time, volume, speed and temperature (72 F to C)')}
+        ${row('[[%if(day=Friday)]]…[[%endif]]', 'Sections by day or time: day=Monday, weekend, weekday, time=morning, month=December')}
       </table></div>
       <div class="card"><h2>${icon('calendar')}Date and time tokens</h2><table>
         <tr><th>Token</th><th>Example</th></tr>
@@ -2090,7 +2834,7 @@
         <p>Type <code>[[15% of 600]]</code> and press <kbd>=</kbd>, or type <code>[[ 15% of 600 =]]</code>. The brackets turn into the answer (90). Works with <code>+ - * / ^ ( )</code>, <code>%</code> and <code>of</code>.</p></div>
       <div class="card"><h2>${icon('alert')}Where SnipHawk can't type</h2>
         <p>Password, email and number boxes don't allow it, and some editors that draw their own text (like Google Docs pages) ignore it. Code editors on sites like GitHub keep their own bracket handling, so auto-close pairs are skipped there.</p></div>`;
-    $('#sn-starter').addEventListener('click', addServiceNowStarter);
+    $$('#help [data-starter]').forEach((b) => b.addEventListener('click', () => addStarter(b.dataset.starter)));
   }
 
   boot();

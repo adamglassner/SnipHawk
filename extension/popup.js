@@ -19,19 +19,49 @@
   let sel = 0;
   let items = [];
 
+  // Snippet of the day: one to remember, changes daily.
+  const pool = data.snippets.filter((x) => !x.private && core.isActive(x) && x.body.trim());
+  const tip = pool.length ? pool[Math.floor(Date.now() / 864e5) % pool.length] : null;
+  if (tip) $('#tod').innerHTML = `<b>Today's tip</b><code>${esc(tip.name)}</code> ${esc(core.humanize(tip.body).slice(0, 60))}`;
+
+  async function renderPause() {
+    const until = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
+    const paused = until > Date.now();
+    $('#pause').classList.toggle('on', paused);
+    $('#pause').title = paused ? 'Paused until ' + core.formatDate(new Date(until), 'h:mm A') + '. Click to turn back on.' : 'Pause SnipHawk for an hour';
+    let note = document.querySelector('.paused-note');
+    if (!note) { note = document.createElement('div'); note.className = 'paused-note'; $('.search').after(note); }
+    note.hidden = !paused;
+    note.textContent = paused ? 'SnipHawk is paused until ' + core.formatDate(new Date(until), 'h:mm A') + '.' : '';
+  }
+  renderPause();
+  $('#pause').addEventListener('click', async () => {
+    const until = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
+    chrome.runtime.sendMessage({ type: 'pause', minutes: until > Date.now() ? 0 : 60 }, () => { void chrome.runtime.lastError; renderPause(); });
+  });
+  $('#saveform').addEventListener('click', () => {
+    if (!host) { toast('Not available on this page', 'error'); return; }
+    chrome.tabs.sendMessage(tab.id, { type: 'captureForm' }, (r) => {
+      void chrome.runtime.lastError;
+      if (r && r.ok) window.close(); else toast('Nothing filled in on this page\'s form yet', 'error');
+    });
+  });
+
   function render() {
     const q = $('#q').value.trim().toLowerCase();
+    const hide = (x) => x.private && data.settings.pinHash;
     items = data.snippets
-      .filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q))
+      .filter((s) => !q || s.name.toLowerCase().includes(q) || (!hide(s) && s.body.toLowerCase().includes(q)) || (s.tags || []).some((t) => t.includes(q)))
       .sort((a, b) => {
         const pa = q && a.name.toLowerCase().startsWith(q) ? 0 : 1;
         const pb = q && b.name.toLowerCase().startsWith(q) ? 0 : 1;
-        return pa - pb || a.name.localeCompare(b.name);
+        return pa - pb || (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) || a.name.localeCompare(b.name);
       });
+    $('#tod').hidden = !!q || !tip;
     sel = Math.min(sel, Math.max(0, items.length - 1));
     $('#list').innerHTML = items.length ? items.map((s, i) => `
       <div class="item ${i === sel ? 'on' : ''}" data-i="${i}" title="Click to insert into the page">
-        <div class="txt"><div class="abbr">${esc(s.name)}${core.isActive(s) ? '' : ' <span class="off">off now</span>'}</div><div class="prev">${esc(core.humanize(s.body, core.makeLookup(data.snippets, data.settings.caseSensitive)).slice(0, 80))}</div></div>
+        <div class="txt"><div class="abbr">${s.color ? `<span class="cdot" style="background:${esc(s.color)}"></span>` : ''}${esc(s.name)}${s.favorite ? '<span class="fav">★</span>' : ''}${core.isActive(s) ? '' : ' <span class="off">off now</span>'}</div><div class="prev">${hide(s) ? '••••••' : esc(core.humanize(s.body, core.makeLookup(data.snippets, data.settings.caseSensitive)).slice(0, 80))}</div></div>
         <div class="acts">
           <button class="btn sm icon" data-act="copy" title="Copy">${icon('copy')}</button>
           <button class="btn sm icon" data-act="edit" title="Edit">${icon('edit')}</button>

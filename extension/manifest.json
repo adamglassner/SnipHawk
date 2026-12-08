@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SnipHawk",
   "short_name": "SnipHawk",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Text expander with fill-in forms, smart suggestions and time-saved insights: type a short abbreviation, press Shift+Space, get the full text.",
   "author": "Bytehawk Studio",
   "homepage_url": "https://github.com/adamglassner/SnipHawk",
@@ -33,7 +33,9 @@
     "offscreen",
     "search",
     "activeTab",
-    "scripting"
+    "scripting",
+    "alarms",
+    "downloads"
   ],
   "omnibox": {
     "keyword": "sh"
@@ -44,6 +46,7 @@
         "<all_urls>"
       ],
       "js": [
+        "lib/extras.js",
         "lib/core.js",
         "lib/rich.js",
         "lib/store.js",
@@ -57,5 +60,19 @@
   ],
   "host_permissions": [
     "<all_urls>"
-  ]
+  ],
+  "commands": {
+    "toggle-pause": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Pause SnipHawk for an hour / turn it back on"
+    },
+    "text-tools": {
+      "suggested_key": {
+        "default": "Alt+Shift+T"
+      },
+      "description": "Text tools for the selected text"
+    }
+  }
 }

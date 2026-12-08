@@ -27,3 +27,12 @@ body { width: 360px; height: auto; max-height: 560px; display: flex; flex-direct
 .site.disabled { opacity: .55; pointer-events: none; }
 .toasts { bottom: 64px; }
 .item .off { font: 600 10px system-ui, sans-serif; padding: 0 5px; border-radius: 4px; background: var(--hover); color: var(--text-3); }
+
+.tod { margin: 0 12px 8px; padding: 7px 10px; border-radius: 8px; background: var(--panel); border: 1px dashed var(--border-2); font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tod b { color: var(--text-3); font-weight: 600; margin-right: 4px; }
+.tod code { font-size: 11.5px; }
+.item .fav { color: var(--accent-2); margin-left: 4px; }
+.item .cdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+#pause.on { color: var(--accent-2); background: var(--accent-soft); }
+.paused-note { margin: 0 12px 8px; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--text); font-size: 12.5px; }
+.tod[hidden], .paused-note[hidden] { display: none; }

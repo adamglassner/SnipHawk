@@ -39,6 +39,17 @@
     builtInTypos: true,
     typos: [],              // your own corrections: [[wrong, right], ...]
     suggestions: true,      // smart suggestions (on this computer only)
+    clipHistory: true,      // remember your last 10 copies in this browser session for [[%p2]]…
+    autoBackup: 'weekly',   // 'off' | 'daily' | 'weekly': a backup file in Downloads/SnipHawk backups
+    holidays: [],           // 'YYYY-MM-DD' days skipped by "business days"
+    snBase: '',             // your ServiceNow address, for ticket links
+    ticketLinks: true,      // INC0012345 becomes a link in emails (needs snBase)
+    symbols: true,          // -> becomes →, (c) becomes ©
+    emoji: true,            // :thumbsup: becomes 👍
+    blankWarning: true,     // warn before sending with a %placeholder% left in
+    siteFirst: true,        // the picker and suggestions show snippets for this site first
+    pinHash: '',            // private snippets: a PIN (stored as a salted hash)
+    pinSalt: '',
   };
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -61,10 +72,10 @@
         s('pasted', 'Here is what I copied: [[%p]]', f1),
         s('brbty', '[[=brb]] [[=ty]]', f1),
         {
-          ...s('sig', 'Best regards,\n%your-name%\nBytehawk Studio', f1),
+          ...s('sig', 'Best regards,\n[[%me(name)]]\n[[%me(title)]]\n[[%me(company)]]', f1),
           html: '<div style="font-family: Segoe UI, Arial, sans-serif; font-size: 11pt; color: #1f2937;">Best regards,<br>' +
-            '<b style="font-size: 13pt; color: #b45309;">%your-name%</b><br>' +
-            '<span style="color: #6b7280;">Bytehawk Studio</span></div>',
+            '<b style="font-size: 13pt; color: #b45309;">[[%me(name)]]</b><br>' +
+            '<span style="color: #6b7280;">[[%me(title)]] · [[%me(company)]]</span></div>',
         },
         s('today', '[[%d(dddd, MMMM Do, YYYY)]]', f2),
         s('now', '[[%d(h:mm A)]]', f2),
@@ -81,11 +92,23 @@
     if (!Array.isArray(settings.blocklist)) settings.blocklist = [];
     if (!settings.me || typeof settings.me !== 'object' || Array.isArray(settings.me)) settings.me = {};
     if (!Array.isArray(settings.typos)) settings.typos = [];
+    if (!Array.isArray(settings.holidays)) settings.holidays = [];
+    const folderIds = new Set((Array.isArray(d.folders) ? d.folders : []).filter((f) => f && f.id).map((f) => f.id));
     const folders = (Array.isArray(d.folders) ? d.folders.filter((f) => f && f.id) : []).map((f) => {
       const o = { id: f.id, name: String(f.name || 'Folder') };
       if (f.pack && typeof f.pack === 'object') o.pack = f.pack;
+      if (f.parentId && folderIds.has(f.parentId) && f.parentId !== f.id) o.parentId = f.parentId;   // folders inside folders
+      if (f.collapsed) o.collapsed = true;
+      if (f.sites) o.sites = String(f.sites);   // show this folder's snippets first on these sites
       return o;
     });
+    // No loops in the folder tree.
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    for (const f of folders) {
+      const seen = new Set([f.id]);
+      let p = f.parentId;
+      while (p) { if (seen.has(p)) { delete f.parentId; break; } seen.add(p); p = (byId.get(p) || {}).parentId; }
+    }
     const ids = new Set(folders.map((f) => f.id));
     const snippets = (Array.isArray(d.snippets) ? d.snippets : [])
       .filter((s) => s && typeof s.name === 'string')
@@ -113,6 +136,18 @@
         if (s.activeYearly) out.activeYearly = true;
         // From a shared pack.
         if (s.pack && typeof s.pack === 'object') out.pack = s.pack;
+        // Organizing and behavior.
+        if (s.note) out.note = String(s.note);
+        if (Array.isArray(s.tags) && s.tags.length) out.tags = s.tags.map(String).filter(Boolean);
+        if (s.color) out.color = String(s.color);
+        if (s.favorite) out.favorite = true;
+        if (s.locked) out.locked = true;
+        if (s.private) out.private = true;
+        if (s.autoExpand) out.autoExpand = true;
+        if (s.shortcut) out.shortcut = String(s.shortcut);
+        if (s.limit) out.limit = Math.max(0, parseInt(s.limit, 10) || 0) || undefined;
+        if (!out.limit) delete out.limit;
+        if (s.markdown) out.markdown = true;
         return out;
       });
     return { settings, folders, snippets };

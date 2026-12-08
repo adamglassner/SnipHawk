@@ -43,7 +43,7 @@ zip(chromeDir, path.join(dist, `SnipHawk-${version}.zip`));
 const ffDir = path.join(dist, 'firefox');
 copyTree(src, ffDir, ['offscreen.html', 'offscreen.js']);
 const ff = JSON.parse(JSON.stringify(manifest));
-ff.background = { scripts: ['lib/core.js', 'lib/store.js', 'background.js'] };
+ff.background = { scripts: ['lib/extras.js', 'lib/core.js', 'lib/store.js', 'lib/packs.js', 'background.js'] };
 ff.permissions = ff.permissions.filter((p) => p !== 'offscreen');
 ff.content_scripts.forEach((cs) => { delete cs.match_origin_as_fallback; }); // Chrome-only key
 ff.host_permissions = ['<all_urls>'];

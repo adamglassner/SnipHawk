@@ -41,9 +41,27 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **Blocked sites** | Turn SnipHawk off on chosen sites (`example.com`, `*.example.com` or `example.com/some/page`). |
 | **Storage** | On this computer, or synced with your Chrome, Edge or Firefox sign-in. Switch any time. |
 | **Saving** | Changes save by themselves; the **Save** button (or Ctrl+S) saves right away and shows when it last saved. |
-| **ServiceNow starter snippets** | Help → *Add ServiceNow starter snippets* adds a folder of ready-made replies (acknowledge, resolve, follow up, call and voicemail notes, password reset, closing in 3 days). |
+| **Starter snippets** | Help → starter packs for ServiceNow, IT onboarding, email and Teams/Outlook. The ServiceNow one adds a folder of ready-made replies (acknowledge, resolve, follow up, call and voicemail notes, password reset, closing in 3 days). |
 | **Backup & restore** | Back up to a `.json` file, restore (add to yours or replace), print your snippets, and go back to any of your last 20 versions. Imports **ProKeys** backups too, formatting included. |
 | **Themes** | System, Light and Dark, in Bytehawk's Hawkline sidebar design. |
+
+### New in 1.4
+
+| Feature | What it does |
+|---|---|
+| **Fill whole forms** | `%set(Field|value)`, `%click(Button)` and `%wait(1)` fill named fields and press buttons in one go. Right-click → *Save this form as a snippet* (or the popup button) turns a filled-in form into one. |
+| **Dates, smarter** | Business days that skip weekends and your holidays (US holidays in one click), time zones (`@PT`), dates counted from a date you pick in a fill-in form, and sections that only show on certain days (`[[%if(friday)]]`). |
+| **Handy macros** | Tracking links (UPS, USPS, FedEx, DHL), passwords and IDs, counters (`INC-0042`), unit conversions, older clipboard items (`%p2`), and ServiceNow ticket numbers turned into links. |
+| **Text tools** | Alt+Shift+T or right-click: UPPER, lower, Title Case, trim, sort lines, and more on selected text. |
+| **Typing helpers** | Optional expand-as-you-type for chosen snippets, per-snippet keyboard shortcuts, `:emoji:` and symbols like `->` → `→`, a character limit warning, Markdown to formatting, and a warning before you send with `[blanks]` left over. |
+| **Quick pause** | Alt+Shift+P, or the popup button, pauses SnipHawk for an hour. |
+| **Organize** | Folders inside folders, favorites, recents, tags, notes, colors, locked snippets, and private snippets hidden behind a PIN. Folders can come first on chosen sites. |
+| **Picker command bar** | In the picker, `:` finds emoji, `#` finds older clipboard items, and `>` runs commands. |
+| **Bring snippets in** | Import from Excel (.xlsx) or CSV, subscribe to a pack by link so it updates by itself, and new starter packs for IT onboarding, email and Teams/Outlook. |
+| **Stay safe** | Automatic weekly backups to your Downloads folder, a duplicate checker, name ideas, and a warning for names that are common words. |
+| **Practice** | Practice mode and a snippet of the day help you remember your abbreviations. |
+
+*My info* starts empty: SnipHawk never fills in example names or companies.
 
 SnipHawk works in normal text boxes, text areas and rich editors (Gmail, Outlook on the web, most chat and comment boxes). Password, email and number boxes don't allow it, and editors that draw their own text (like Google Docs pages) ignore it.
 

@@ -22,7 +22,7 @@
     return n + ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
   }
 
-  const TOKENS = 'YYYY|YY|MMMM|MMM|MM|Mo|M|Do|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|Z';
+  const TOKENS = 'YYYY|YY|MMMM|MMM|MM|Mo|M|Do|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|Z|z';
   const TOKEN_RE = new RegExp(TOKENS, 'g');
   const ALL_TOKENS = new RegExp('^(?:' + TOKENS + ')+$');
 
@@ -30,12 +30,78 @@
    * Formats a date with moment-style tokens. Text in [brackets] is kept as is, and so is any
    * word that isn't made only of tokens, so "Due D" gives "Due 30" (not "30ue 30").
    */
-  function formatDate(date, format) {
+  function formatDate(date, format, opts = {}) {
     return String(format).replace(/\[([^\]]*)\]|[A-Za-z]+/g, (run, literal) => {
       if (literal !== undefined) return literal;
       if (!ALL_TOKENS.test(run)) return run;
-      return run.replace(TOKEN_RE, (tok) => tokenValue(date, tok));
+      return run.replace(TOKEN_RE, (tok) => (tok === 'z' ? opts.zoneAbbr || zoneAbbr(date) : tok === 'Z' && opts.offset ? opts.offset : tokenValue(date, tok)));
     });
+  }
+
+  /* ---------------------------------------------------------- time zones */
+
+  function zoneId(z) {
+    const t = String(z || '').trim();
+    if (!t) return null;
+    const zones = (SH.extras && SH.extras.ZONES) || [];
+    const hit = zones.find(([abbr, id, name]) => abbr.toLowerCase() === t.toLowerCase() || name.toLowerCase() === t.toLowerCase() || id.toLowerCase() === t.toLowerCase());
+    if (hit) return hit[1];
+    try { new Intl.DateTimeFormat('en-US', { timeZone: t }); return t; } catch (e) { return null; }
+  }
+
+  /** The wall-clock time in another zone, as a local Date (for formatting only). */
+  function zonedWall(date, tz) {
+    try {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+        timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+      }).formatToParts(date).map((p) => [p.type, p.value]));
+      return new Date(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+    } catch (e) { return null; }
+  }
+
+  function zoneAbbr(date, tz) {
+    try {
+      const p = new Intl.DateTimeFormat('en-US', { timeZone: tz || undefined, timeZoneName: 'short' }).formatToParts(date).find((x) => x.type === 'timeZoneName');
+      return p ? p.value : '';
+    } catch (e) { return ''; }
+  }
+
+  function zoneOffset(date, tz) {
+    const wall = zonedWall(date, tz);
+    if (!wall) return '';
+    const off = Math.round((wall.getTime() - date.getTime() + date.getMilliseconds()) / 60000);
+    const sign = off >= 0 ? '+' : '-';
+    return sign + pad(Math.floor(Math.abs(off) / 60)) + ':' + pad(Math.abs(off) % 60);
+  }
+
+  /** A date answer from a fill-in form ("2026-12-14") as a local date, keeping the current time. */
+  function parseDateAnswer(v, now = new Date()) {
+    const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    return new Date(+m[1], +m[2] - 1, +m[3], now.getHours(), now.getMinutes(), now.getSeconds());
+  }
+
+  /**
+   * The date for a [[%d(format|when)]] macro. "when" can hold offsets and words (see shiftDate),
+   * "from Start date" (a fill-in date answer), business days, and "@PT" (show it in another time zone).
+   */
+  function resolveDate(now, when, ctx = {}) {
+    let text = String(when || '');
+    let zone = null;
+    text = text.replace(/@\s*([A-Za-z_\/+-]+)/, (m, z) => { zone = z; return ' '; });
+    let base = now;
+    text = text.replace(/\bfrom\s+(.+?)(?=\s*(?:[+-]\s*\d|\bin\s+\d|\d+\s*[A-Za-z]+\s+ago|\bnext\b|\blast\b|$))/i, (m, label) => {
+      const d = parseDateAnswer(ctx.form && ctx.form[label.trim().toLowerCase()], now);
+      if (d) base = d;
+      return ' ';
+    });
+    const shifted = shiftDate(base, text, ctx.holidays);
+    const tz = zone && zoneId(zone);
+    if (tz) {
+      const wall = zonedWall(shifted, tz);
+      if (wall) return { date: wall, opts: { zoneAbbr: zoneAbbr(shifted, tz), offset: zoneOffset(shifted, tz) } };
+    }
+    return { date: shifted, opts: {} };
   }
 
   function tokenValue(date, tok) {
@@ -105,10 +171,20 @@
    * "tomorrow", "yesterday", "in 3 days", "2 weeks ago", "+1 month", "next week", "last month",
    * "next monday", "this friday", "monday" (the next one, today if it is that day).
    */
-  function shiftDate(date, offsets) {
+  function shiftDate(date, offsets, holidays) {
     const d = new Date(date.getTime());
     let text = String(offsets || '').trim();
     if (!text) return d;
+    // Business days skip weekends and your holidays: "in 3 business days", "next business day".
+    const off = new Set(holidays || []);
+    const isWorkday = (x) => x.getDay() !== 0 && x.getDay() !== 6 && !off.has(x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate()));
+    const addWorkdays = (n) => { const step = n < 0 ? -1 : 1; let left = Math.abs(n); while (left > 0) { d.setDate(d.getDate() + step); if (isWorkday(d)) left--; } };
+    text = text.replace(/\bnext\s+(?:business|work(?:ing)?)\s*day\b/gi, () => { addWorkdays(1); return ' '; });
+    text = text.replace(/\blast\s+(?:business|work(?:ing)?)\s*day\b/gi, () => { addWorkdays(-1); return ' '; });
+    text = text.replace(/(in\s+)?([+-])?\s*(\d+)\s*(?:business|work(?:ing)?)\s*days?(\s+ago\b)?/gi, (m, i, sign, n, ago) => {
+      addWorkdays(parseInt(n, 10) * (sign === '-' || ago ? -1 : 1));
+      return ' ';
+    });
     text = text.replace(/\btomorrow\b/gi, '+1d').replace(/\byesterday\b/gi, '-1d').replace(/\btoday\b|\bnow\b/gi, '');
     text = text.replace(/\b(next|last)\s+(week|month|year)\b/gi, (m, w, u) => (w.toLowerCase() === 'next' ? '+1 ' : '-1 ') + u);
     // Weekdays: "next monday", "this friday", "last tuesday", "monday".
@@ -282,6 +358,191 @@
   /** Macro text written inside formatted snippets: drop tags, decode entities. */
   const macroText = (s) => s.replace(/<[^>]*>/g, '').replace(/&(#?\w+);/g, (m, e) => (e in ENTITIES ? ENTITIES[e] : m));
 
+  /** Marks actions inside an expansion: [[%set(Field)]], [[%click(Button)]], [[%wait(1)]]. */
+  const ACTION = '\u2063\u2063SHACT\u2063';
+
+  /** Splits expanded text into steps: { type: 'text'|'set'|'click'|'wait', value }. */
+  function actionSteps(text) {
+    const out = [];
+    const parts = String(text).split(ACTION);
+    parts.forEach((p, i) => {
+      if (i % 2 === 0) { if (p) out.push({ type: 'text', value: p }); return; }
+      const c = p.indexOf(':');
+      out.push({ type: p.slice(0, c), value: p.slice(c + 1) });
+    });
+    return out;
+  }
+
+  /* ----------------------------------------------------- tracking numbers */
+
+  const CARRIERS = [
+    { name: 'UPS', re: /^1Z[0-9A-Z]{16}$/i, url: (n) => 'https://www.ups.com/track?tracknum=' + n },
+    { name: 'USPS', re: /^(9[2-5]\d{18,20}|[A-Z]{2}\d{9}US)$/i, url: (n) => 'https://tools.usps.com/go/TrackConfirmAction?tLabels=' + n },
+    { name: 'FedEx', re: /^(\d{12}|\d{15}|\d{20}|\d{22})$/, url: (n) => 'https://www.fedex.com/fedextrack/?trknbr=' + n },
+    { name: 'DHL', re: /^\d{10}$/, url: (n) => 'https://www.dhl.com/us-en/home/tracking/tracking-express.html?tracking-id=' + n },
+  ];
+
+  /** The tracking page for a UPS, USPS, FedEx or DHL number, or null. carrier forces one. */
+  function trackingLink(number, carrier) {
+    const n = String(number || '').replace(/\s+/g, '').toUpperCase();
+    if (!n) return null;
+    const forced = carrier && CARRIERS.find((c) => c.name.toLowerCase() === String(carrier).toLowerCase());
+    const c = forced || CARRIERS.find((x) => x.re.test(n));
+    return c ? { carrier: c.name, url: c.url(encodeURIComponent(n)) } : null;
+  }
+
+  /* ------------------------------------------------- ServiceNow ticket links */
+
+  const TICKET_RE = /^(INC|RITM|REQ|CHG|PRB|TASK|SCTASK|KB|PTASK|CTASK|IMS|CS|HR|STRY|DMND|PRJ)\d{7,10}$/i;
+  function ticketUrl(num, base) {
+    const n = String(num || '').trim().toUpperCase();
+    if (!TICKET_RE.test(n) || !base) return null;
+    const b = String(base).trim().replace(/\/+$/, '');
+    const origin = /^https?:\/\//i.test(b) ? b : 'https://' + b;
+    return origin + '/text_search_exact_match.do?sysparm_search=' + encodeURIComponent(n);
+  }
+
+  /* --------------------------------------------------- passwords and IDs */
+
+  function randInt(n) {
+    if (n <= 0) return 0;
+    const c = (root.crypto || {}).getRandomValues ? root.crypto : null;
+    if (!c) return Math.floor(Math.random() * n);
+    const buf = new Uint32Array(1);
+    const limit = Math.floor(0x100000000 / n) * n;
+    do { c.getRandomValues(buf); } while (buf[0] >= limit);
+    return buf[0] % n;
+  }
+
+  const WORDS = ('apple amber arrow atlas basil beacon birch blaze bloom breeze brick canyon cedar chalk cider cliff cloud comet coral ' +
+    'crane creek crown dawn delta dune eagle ember falcon fern field flint forest frost garnet glacier grove harbor hawk hazel ' +
+    'heron hollow island ivory jade jasper kestrel lagoon lantern laurel lemon lilac maple marble meadow mesa mint monarch ' +
+    'moss nectar north oak ocean olive onyx orchid otter pebble pepper pine planet plaza prairie quartz rain raven reef ridge ' +
+    'river robin rocket saddle sage salmon sierra slate spruce star stone summit thunder tiger timber topaz trail tulip valley ' +
+    'velvet violet walnut willow winter zephyr').split(' ');
+
+  /**
+   * A strong random password. opts: 'simple' (letters and numbers), 'words' (Word-Word-Word-42).
+   * Leaves out look-alike characters (0/O, 1/l/I).
+   */
+  function makePassword(length = 16, opts = []) {
+    if (opts.includes('words')) {
+      const n = Math.max(3, Math.min(6, Math.round(length / 5) || 3));
+      const w = Array.from({ length: n }, () => { const x = WORDS[randInt(WORDS.length)]; return x[0].toUpperCase() + x.slice(1); });
+      return w.join('-') + '-' + (10 + randInt(90));
+    }
+    const len = Math.max(8, Math.min(64, length));
+    const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789'];
+    if (!opts.includes('simple')) sets.push('!@#$%^&*-_=+?');
+    const all = sets.join('');
+    const chars = sets.map((set) => set[randInt(set.length)]);
+    while (chars.length < len) chars.push(all[randInt(all.length)]);
+    for (let i = chars.length - 1; i > 0; i--) { const j = randInt(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+    return chars.join('');
+  }
+
+  function uuid() {
+    if (root.crypto && root.crypto.randomUUID) return root.crypto.randomUUID();
+    const h = () => randInt(16).toString(16);
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => (c === 'x' ? h() : (8 + randInt(4)).toString(16)));
+  }
+
+  /* ---------------------------------------------------------- unit maths */
+
+  /** "5 GB in MB", "72 F to C", "3 hours in minutes": the converted value, or null. */
+  function convertUnits(text) {
+    const m = String(text).trim().match(/^(-?[\d.,]+(?:\s*[-+*/^]\s*[\d.]+)*)\s*([a-zA-Z°/]+)\s+(?:in|to|as)\s+([a-zA-Z°/]+)$/);
+    if (!m) return null;
+    const value = evaluateMath(m[1]);
+    if (value === null) return null;
+    const norm = (u) => u.toLowerCase().replace(/^°/, '').replace(/^degrees?/, '');
+    const from = norm(m[2]);
+    const to = norm(m[3]);
+    const units = (SH.extras && SH.extras.UNITS) || {};
+    for (const [kind, table] of Object.entries(units)) {
+      if (!(from in table) || !(to in table)) continue;
+      if (kind === 'temperature') {
+        const f = table[from];
+        const t = table[to];
+        const c = f === 'c' ? value : f === 'f' ? (value - 32) * 5 / 9 : value - 273.15;
+        const out = t === 'c' ? c : t === 'f' ? c * 9 / 5 + 32 : c + 273.15;
+        return formatNumber(Math.round(out * 100) / 100) + (t === 'k' ? ' K' : t === 'c' ? ' °C' : ' °F');
+      }
+      const out = value * table[from] / table[to];
+      const rounded = Math.abs(out) >= 1 ? Math.round(out * 100) / 100 : parseFloat(out.toPrecision(3));
+      return formatNumber(rounded) + ' ' + m[3];
+    }
+    return null;
+  }
+
+  /** Math or a unit conversion, as text; null if it's neither. */
+  function calc(text) {
+    const u = convertUnits(text);
+    if (u !== null) return u;
+    const v = evaluateMath(text);
+    return v === null ? null : formatNumber(v);
+  }
+
+  /* ------------------------------------------------------------ markdown */
+
+  /** Simple Markdown (bold, italic, code, links, headings, lists) to safe HTML. */
+  function markdownToHtml(md) {
+    const inline = (t) => escHtml(t)
+      .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (m, a, b) => '<b>' + (a || b) + '</b>')
+      .replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)|(^|[^_\w])_(?!\s)(.+?)_(?!\w)/g, (m, p1, a, p2, b) => (p1 || p2 || '') + '<i>' + (a || b) + '</i>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, (m, t, u) => `<a href="${u.replace(/"/g, '&quot;')}">${t}</a>`);
+    const lines = String(md).split(/\r?\n/);
+    let out = '';
+    let list = null;
+    const closeList = () => { if (list) { out += `</${list}>`; list = null; } };
+    lines.forEach((line, i) => {
+      let m;
+      if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
+        if (list !== 'ul') { closeList(); out += '<ul>'; list = 'ul'; }
+        out += '<li>' + inline(m[1]) + '</li>';
+      } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+        if (list !== 'ol') { closeList(); out += '<ol>'; list = 'ol'; }
+        out += '<li>' + inline(m[1]) + '</li>';
+      } else if ((m = line.match(/^(#{1,3})\s+(.*)$/))) {
+        closeList();
+        out += `<h${m[1].length + 2}>${inline(m[2])}</h${m[1].length + 2}>`;
+      } else {
+        closeList();
+        out += inline(line) + (i < lines.length - 1 ? '<br>' : '');
+      }
+    });
+    closeList();
+    return out;
+  }
+
+  /* --------------------------------------------- abbreviation suggestions */
+
+  const STOP = new Set('a an the and or of to in on for with at by from is are be it this that your you we our i my me please'.split(' '));
+
+  /** Short, unused abbreviation ideas for a snippet's text. taken: names already used (lowercase). */
+  function suggestNames(body, taken = new Set()) {
+    const words = humanize(String(body || '')).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+    const sig = words.filter((w) => !STOP.has(w));
+    const ideas = [];
+    const add = (x) => { if (x && x.length >= 2 && x.length <= 8 && !ideas.includes(x)) ideas.push(x); };
+    if (sig.length >= 2) add(sig.slice(0, 4).map((w) => w[0]).join(''));
+    if (sig.length >= 3) add(sig.slice(0, 3).map((w) => w[0]).join(''));
+    if (sig[0]) add(sig[0].slice(0, 4));
+    if (sig[0] && sig[1]) add(sig[0].slice(0, 2) + sig[1].slice(0, 2));
+    if (sig[0]) add(sig[0].replace(/(?!^)[aeiou]/g, '').slice(0, 5));
+    if (sig.length >= 2) add(sig[0][0] + sig[sig.length - 1].slice(0, 3));
+    const common = (SH.extras && SH.extras.COMMON_WORDS) || new Set();
+    const out = [];
+    for (const x of ideas) {
+      for (const cand of [x, ';' + x, x + '1']) {
+        if (!taken.has(cand) && !common.has(cand)) { out.push(cand); break; }
+      }
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+
   /** Keys for "My info": "Phone number" and "phone" both find phone. */
   function meKey(k) {
     const x = String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -316,9 +577,37 @@
     return out;
   }
 
+  const DAY_WORDS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  const BUILT_IN_CONDITIONS = new Set(['day', 'time', 'month', 'weekday', 'weekend', 'morning', 'afternoon', 'evening', ...DAY_WORDS]);
+
+  /** [[%if(day=Friday)]], [[%if(weekend)]], [[%if(time=morning)]], [[%if(month=December)]] */
+  function builtInCondition(label, want, now) {
+    const day = DAY_WORDS[now.getDay()];
+    const h = now.getHours();
+    const period = h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
+    const same = (a, b) => a === b || (b.length >= 3 && a.startsWith(b));
+    const w = (want || '').trim().toLowerCase();
+    switch (label) {
+      case 'day': return w === 'weekday' ? now.getDay() % 6 !== 0 : w === 'weekend' ? now.getDay() % 6 === 0 : same(day, w);
+      case 'time': return w === period;
+      case 'month': return same(MONTHS[now.getMonth()].toLowerCase(), w) || w === String(now.getMonth() + 1);
+      case 'weekday': return now.getDay() % 6 !== 0;
+      case 'weekend': return now.getDay() % 6 === 0;
+      case 'morning': case 'afternoon': case 'evening': return period === label;
+    }
+    return day === label;
+  }
+
   function testCondition(cond, ctx) {
     if (ctx.previewAll) return true;
     const form = ctx.form || {};
+    const now = ctx.now || new Date();
+    const bm = cond.match(/^(.*?)(?:(!=|=)(.*))?$/s);
+    const bl = (bm[1] || '').trim().toLowerCase();
+    if (BUILT_IN_CONDITIONS.has(bl) && !(bl in form)) {
+      const r = builtInCondition(bl, bm[3], now);
+      return bm[2] === '!=' ? !r : r;
+    }
     const get = (label) => form[label.trim().toLowerCase()];
     const m = cond.match(/^(.*?)(!=|=)(.*)$/s);
     if (m) {
@@ -339,6 +628,19 @@
     let m;
     while ((m = re.exec(String(body || '')))) {
       const inner = macroText(m[1]).trim();
+      const dfm = inner.match(/^%datefield\((.*)\)$/is);
+      if (dfm) {
+        const label = dfm[1].split('|')[0].trim();
+        const key = label.toLowerCase();
+        if (label && (!acc.has(key) || acc.get(key).fromIf)) acc.set(key, { type: 'date', label, key, options: [], def: '', text: '' });
+        continue;
+      }
+      const trm = inner.match(/^%track\((.*)\)$/is);
+      if (trm) {
+        const label = trm[1].split('|')[0].trim();
+        if (label && !/\d/.test(label) && !acc.has(label.toLowerCase())) acc.set(label.toLowerCase(), { type: 'input', label, key: label.toLowerCase(), options: [], def: '', text: '' });
+        continue;
+      }
       let f = inner.match(/^%(input|paragraph|choice|check)\((.*)\)$/is);
       if (f) {
         const type = f[1].toLowerCase();
@@ -361,7 +663,18 @@
         const mm = f[1].match(/^(.*?)(!=|=)/s);
         const label = (mm ? mm[1] : f[1]).trim();
         const key = label.toLowerCase();
+        if (BUILT_IN_CONDITIONS.has(key)) continue;
         if (label && !acc.has(key)) acc.set(key, { type: mm ? 'input' : 'check', label, key, options: [], def: mm ? '' : false, text: '', fromIf: true });
+        continue;
+      }
+      const dm = inner.match(/^%d\((.*)\)$/is);
+      if (dm) {
+        const from = dm[1].match(/\|.*?\bfrom\s+(.+?)(?=\s*(?:[+-]\s*\d|\bin\s+\d|\d+\s*[A-Za-z]+\s+ago|\bnext\b|\blast\b|@|$))/i);
+        if (from) {
+          const label = from[1].trim();
+          const key = label.toLowerCase();
+          if (label && (!acc.has(key) || acc.get(key).fromIf)) acc.set(key, { type: 'date', label, key, options: [], def: '', text: '' });
+        }
         continue;
       }
       f = inner.match(/^=(.+)$/s) || inner.match(/^%s\((.+)\)$/is);
@@ -471,6 +784,15 @@
 
     async function macroValue(inner) {
       if (/^%p$/i.test(inner)) return { text: await getClip() };
+      const pn = inner.match(/^%p(\d{1,2})$/i);
+      if (pn) {
+        const n = parseInt(pn[1], 10);
+        if (n <= 1) return { text: await getClip() };
+        let v = '';
+        if (ctx.getClipboardAt) { try { v = String(await ctx.getClipboardAt(n)); } catch (e) { v = ''; } }
+        else if (ctx.formPreview) return { html: ctx.formPreview('copy #' + n, 'clip', []), text: '' };
+        return { text: v };
+      }
       if (/^%c$/i.test(inner)) return { html: depth === 0 ? (html ? CARET_MARK : CURSOR) : '', text: '' };
       if (/^%tab$/i.test(inner)) return { html: html ? '' : TAB_MARK, text: '' };
       if (/^%greeting$/i.test(inner)) {
@@ -484,6 +806,71 @@
         const value = (ctx.me && ctx.me[key]) || '';
         if (!value && ctx.mePreview) return { html: ctx.mePreview(key), text: '' };
         return { text: applyMods(value, parts.map((x) => x.toLowerCase())) };
+      }
+      const df = inner.match(/^%datefield\((.*)\)$/is);
+      if (df) {
+        const args = df[1].split('|');
+        const label = args[0].trim();
+        const fmt = (args[1] || '').trim() || 'MMMM D, YYYY';
+        const key = label.toLowerCase();
+        if (ctx.form && key in ctx.form) {
+          const d = parseDateAnswer(ctx.form[key], now);
+          return { text: d ? formatDate(d, fmt) : '' };
+        }
+        if (ctx.formPreview) return { html: ctx.formPreview(label, 'date', []), text: '' };
+        return { text: formatDate(now, fmt) };
+      }
+      const tr = inner.match(/^%track\((.*)\)$/is);
+      if (tr) {
+        const args = tr[1].split('|').map((x) => x.trim());
+        const key = args[0].toLowerCase();
+        const num = ctx.form && key in ctx.form ? String(ctx.form[key]).trim() : args[0];
+        if (!ctx.form && ctx.formPreview && !/\d/.test(args[0])) return { html: ctx.formPreview(args[0] + ' (tracking link)', 'input', []), text: '' };
+        const t = trackingLink(num, args[1]);
+        if (!t) return { text: num };
+        return html ? { html: `<a href="${escHtml(t.url)}">${escHtml(num)}</a>`, text: '' } : { text: t.url };
+      }
+      const pw = inner.match(/^%password(?:\((.*)\))?$/is);
+      if (pw) {
+        const args = (pw[1] || '').split('|').map((x) => x.trim().toLowerCase());
+        return { text: makePassword(parseInt(args[0], 10) || 16, args.slice(1)) };
+      }
+      if (/^%guid$/i.test(inner)) return { text: uuid() };
+      const rnd = inner.match(/^%random\((.*)\)$/is);
+      if (rnd) {
+        const a = rnd[1];
+        const range = a.match(/^\s*(-?\d+)\s*-\s*(-?\d+)\s*$/);
+        if (range) { const lo = +range[1]; const hi = +range[2]; return { text: String(lo + randInt(hi - lo + 1)) }; }
+        const opts = a.split('|');
+        return { text: opts[randInt(opts.length)].trim() };
+      }
+      const ctr = inner.match(/^%counter\((.*)\)$/is);
+      if (ctr) {
+        const args = ctr[1].split('|').map((x) => x.trim());
+        const name = args[0] || 'counter';
+        const width = parseInt(args[1], 10) || 0;
+        let n;
+        if (ctx.nextCounter) n = await ctx.nextCounter(name, parseInt(args[2], 10) || 1);
+        else if (ctx.formPreview) return { html: ctx.formPreview('next ' + name + ' number', 'counter', []), text: '' };
+        else n = parseInt(args[2], 10) || 1;
+        return { text: String(n).padStart(width, '0') };
+      }
+      const st = inner.match(/^%set\((.*)\)$/is);
+      if (st) return { html: html ? '' : ACTION + 'set:' + st[1].trim() + ACTION, text: '' };
+      const ck = inner.match(/^%click\((.*)\)$/is);
+      if (ck) return { html: html ? '' : ACTION + 'click:' + ck[1].trim() + ACTION, text: '' };
+      const wt = inner.match(/^%wait\((.*)\)$/is);
+      if (wt) {
+        const ms = /ms$/i.test(wt[1]) ? parseFloat(wt[1]) : parseFloat(wt[1]) * 1000;
+        return { html: html ? '' : ACTION + 'wait:' + Math.min(10000, Math.max(0, ms || 0)) + ACTION, text: '' };
+      }
+      const tl = inner.match(/^%ticketlink\((.*)\)$/is);
+      if (tl) {
+        const key = tl[1].trim().toLowerCase();
+        const num = ctx.form && key in ctx.form ? String(ctx.form[key]) : (ctx.getField ? await ctx.getField(tl[1].trim()) : tl[1].trim());
+        const url = ticketUrl(num, ctx.snBase);
+        if (!url) return { text: num || '' };
+        return html ? { html: `<a href="${escHtml(url)}">${escHtml(num)}</a>`, text: '' } : { text: url };
       }
       const fm = inner.match(/^%(input|paragraph|choice|check)\((.*)\)$/is);
       if (fm) {
@@ -524,15 +911,16 @@
       const d = inner.match(/^%d\((.*)\)$/s);
       if (d) {
         const [fmt, offsets] = splitOnce(d[1], '|');
-        return { text: formatDate(shiftDate(now, offsets), fmt || 'MMMM D, YYYY') };
+        const r = resolveDate(now, offsets, ctx);
+        return { text: formatDate(r.date, fmt || 'MMMM D, YYYY', r.opts) };
       }
       const u = inner.match(/^%u(?:\((.*)\))?$/is);
       if (u) return { text: urlPart(ctx.url, (u[1] || '').trim()) };
       // ProKeys-style math in a body: [[ 2+3 =]]
       const eq = inner.match(/^(.+?)=$/s);
       if (eq) {
-        const r = evaluateMath(eq[1]);
-        if (r !== null) return { text: formatNumber(r) };
+        const r = calc(eq[1]);
+        if (r !== null) return { text: r };
       }
       const t = (() => {
         switch (inner.toLowerCase()) {
@@ -550,8 +938,8 @@
       })();
       if (t !== null) return { text: t };
       // [[1+2]] typed into a snippet body: evaluate it.
-      const r = evaluateMath(inner);
-      if (r !== null && /\d/.test(inner)) return { text: formatNumber(r) };
+      const r = calc(inner);
+      if (r !== null && /\d/.test(inner)) return { text: r };
       return null;
     }
 
@@ -585,10 +973,27 @@
     return firstPick.replace(/\[\[(.*?)\]\]/gs, (raw, inner) => {
       const t = inner.trim();
       const d = t.match(/^%d\((.*)\)$/s);
-      if (d) { const [fmt, off] = splitOnce(d[1], '|'); return formatDate(shiftDate(new Date(), off), fmt || 'MMMM D, YYYY'); }
+      if (d) { const [fmt, off] = splitOnce(d[1], '|'); const r = resolveDate(new Date(), off, {}); return formatDate(r.date, fmt || 'MMMM D, YYYY', r.opts); }
+      const dfh = t.match(/^%datefield\(([^|)]*)/i);
+      if (dfh) return '[' + dfh[1].trim() + ']';
+      if (/^%password/i.test(t)) return '(new password)';
+      if (/^%guid$/i.test(t)) return '(new ID)';
+      if (/^%random\(/i.test(t)) return '(random)';
+      const ch = t.match(/^%counter\(([^|)]*)/i);
+      if (ch) return '(next ' + ch[1].trim() + ' number)';
+      const th = t.match(/^%track\(([^|)]*)/i);
+      if (th) return '(tracking link)';
+      if (/^%ticketlink\(/i.test(t)) return '(ticket link)';
+      const sh = t.match(/^%set\((.*)\)$/i);
+      if (sh) return ' [' + sh[1].trim() + ':] ';
+      const ckh = t.match(/^%click\((.*)\)$/i);
+      if (ckh) return ' [click ' + ckh[1].trim() + '] ';
+      if (/^%wait\(/i.test(t)) return ' ';
       if (/^%date$/i.test(t)) return new Date().toLocaleDateString();
       if (/^%time$/i.test(t)) return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
       if (/^%p$/i.test(t)) return '(clipboard)';
+      const pnh = t.match(/^%p(\d{1,2})$/i);
+      if (pnh) return '(copy #' + pnh[1] + ')';
       if (/^%c$/i.test(t)) return '';
       const e = t.match(/^=(.+)$/s) || t.match(/^%s\((.+)\)$/is);
       if (e) { const sn = getSnippet && getSnippet(e[1].trim()); return sn && depth < 5 ? humanize(sn.body, getSnippet, depth + 1) : raw; }
@@ -661,5 +1066,7 @@
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
     browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
     parseForm, resolveVariant, isActive, fixTypo, TYPOS, phraseKey, hash, meKey,
+    resolveDate, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
+    markdownToHtml, suggestNames, actionSteps, ACTION, parseDateAnswer, BUILT_IN_CONDITIONS,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

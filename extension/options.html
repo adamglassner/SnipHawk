@@ -151,11 +151,67 @@
               </div>
             </div>
             <div class="row">
+              <div><b>Symbols</b><small><code>-&gt;</code> becomes →, <code>(c)</code> becomes ©, <code>72deg</code> becomes 72° when you finish the word.</small></div>
+              <label class="switch"><input type="checkbox" id="set-symbols"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Emoji</b><small><code>:thumbsup:</code> becomes 👍. Search them all in the snippet picker by typing <code>:</code></small></div>
+              <label class="switch"><input type="checkbox" id="set-emoji"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Warn about empty blanks</b><small>Before you send or save, checks for a <code>%placeholder%</code> you didn't fill in.</small></div>
+              <label class="switch"><input type="checkbox" id="set-blanks"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Remember recent copies</b><small>Your last 10 copies from web pages, for <code>[[%p2]]</code> and <code>#</code> in the picker. Forgotten when the browser closes.</small></div>
+              <label class="switch"><input type="checkbox" id="set-clips"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>This site's snippets first</b><small>In the picker and suggestions, snippets for the site you're on come first (set per folder, or with site versions).</small></div>
+              <label class="switch"><input type="checkbox" id="set-sitefirst"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Pause SnipHawk</b><small>Turns everything off for an hour, for example while screen sharing. Shortcut: <kbd>Alt+Shift+P</kbd> (change it at <code>chrome://extensions/shortcuts</code>). Text tools: <kbd>Alt+Shift+T</kbd>.</small></div>
+              <button class="btn sm" id="pause-btn">Pause for an hour</button>
+            </div>
+            <div class="row">
               <div><b>Smart suggestions</b><small>Notices sentences you type again and again and offers to make them snippets (see Insights). Only counted in this browser, never sent anywhere.</small></div>
               <div class="inline">
                 <button class="btn sm ghost" id="forget-noticed">Forget what it noticed</button>
                 <label class="switch"><input type="checkbox" id="set-sugg"><span class="track"></span></label>
               </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="calendar"></span>Dates</h2>
+            <p class="hint" style="margin:-4px 0 10px">Days off are skipped when a snippet counts business days (“in 3 business days”).</p>
+            <div class="pairs" id="holidays"></div>
+            <div class="pair-add">
+              <input class="input" type="date" id="holiday-date" style="width:170px">
+              <button class="btn sm" id="holiday-add"><span data-icon="plus"></span>Add day off</button>
+              <button class="btn sm ghost" id="holiday-us">Add US federal holidays</button>
+              <button class="btn sm ghost" id="holiday-clear">Clear past days</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="link"></span>ServiceNow</h2>
+            <div class="row">
+              <div><b>Your ServiceNow address</b><small>For ticket links, like <code>yourcompany.service-now.com</code>. Nothing is sent there; it's only used to build links.</small></div>
+              <input class="input narrow" id="set-snbase" placeholder="company.service-now.com" style="width:260px">
+            </div>
+            <div class="row">
+              <div><b>Ticket numbers become links</b><small>In emails and other formatted editors, typing INC0012345, RITM0012345, CHG… then a space makes it a link to the record.</small></div>
+              <label class="switch"><input type="checkbox" id="set-ticketlinks"><span class="track"></span></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span data-icon="eyeoff"></span>Private snippets</h2>
+            <div class="row">
+              <div><b>PIN</b><small id="pin-status"></small></div>
+              <div class="inline"><button class="btn sm" id="pin-set">Set PIN</button><button class="btn sm ghost" id="pin-remove">Remove PIN</button></div>
             </div>
           </div>
 
@@ -221,8 +277,26 @@
               <button class="tile" id="import"><span data-icon="upload"></span><b>Restore from a file</b><small>SnipHawk backups, and ProKeys backups too.</small></button>
               <button class="tile" id="print"><span data-icon="printer"></span><b>Print snippets</b><small>A clean list of every abbreviation and its text.</small></button>
               <button class="tile" id="import-pack"><span data-icon="package"></span><b>Add a snippet pack</b><small>A pack file a teammate shared. Updating it later keeps your own changes.</small></button>
+              <button class="tile" id="import-sheet"><span data-icon="grid"></span><b>Import from Excel or CSV</b><small>One snippet per row: abbreviation, text, and optionally folder, tags, note.</small></button>
+              <button class="tile" id="subscribe-pack"><span data-icon="link"></span><b>Add a pack from a link</b><small>A pack on a shared drive or website. SnipHawk checks it for updates every day.</small></button>
             </div>
             <input type="file" id="import-file" accept=".json,.txt,application/json" hidden>
+            <input type="file" id="sheet-file" accept=".xlsx,.csv,.tsv,.txt" hidden>
+          </div>
+          <div class="card">
+            <h2><span data-icon="backup"></span>Automatic backups</h2>
+            <div class="row">
+              <div><b>Save a backup file</b><small>Into your Downloads folder, in <code>SnipHawk backups</code>. The last 8 are kept.</small></div>
+              <div class="seg" id="set-autobackup"><button data-v="off">Off</button><button data-v="daily">Daily</button><button data-v="weekly">Weekly</button></div>
+            </div>
+            <div class="row">
+              <div><b>Last backup</b><small id="backup-last">Never</small></div>
+              <button class="btn sm" id="backup-now">Back up now</button>
+            </div>
+          </div>
+          <div class="card" id="subs-card" hidden>
+            <h2><span data-icon="link"></span>Packs that update from a link</h2>
+            <div class="subs" id="subs"></div>
           </div>
           <div class="card">
             <h2><span data-icon="history"></span>Earlier versions</h2>
@@ -255,9 +329,12 @@
     </main>
   </div>
 
+  <script src="lib/extras.js"></script>
   <script src="lib/core.js"></script>
   <script src="lib/rich.js"></script>
   <script src="lib/store.js"></script>
+  <script src="lib/packs.js"></script>
+  <script src="lib/sheet.js"></script>
   <script src="lib/ui.js"></script>
   <script src="options.js"></script>
 </body>

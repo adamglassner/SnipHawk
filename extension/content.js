@@ -23,6 +23,10 @@
   let active = false;
   let session = null; // placeholder session: { el, names, from }
   let lastExp = null; // the last expansion, for Backspace-to-undo
+  let folders = [];
+  let lookupAuto = () => null; // snippets that expand without the hotkey
+  let shortcuts = [];          // snippets with their own keyboard shortcut
+  let paused = false;
 
   async function refresh() {
     try {
@@ -36,7 +40,13 @@
         .filter((x) => !x.variants && x.body.length >= 15 && !/\[\[|%[A-Za-z][\w-]*%/.test(x.body) && x.name.length < x.body.length - 5)
         .map((x) => ({ s: x, key: core.phraseKey(x.body) }))
         .filter((x) => x.key.length >= 15);
-      active = settings.enabled && !core.isBlocked(settings.blocklist, topUrl());
+      folders = data.folders;
+      lookupAuto = core.makeLookup(activeSnippets.filter((x) => x.autoExpand), settings.caseSensitive);
+      shortcuts = activeSnippets.filter((x) => x.shortcut).map((x) => ({ hk: x.shortcut, s: x }));
+      const pu = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
+      paused = pu > Date.now();
+      if (paused) setTimeout(refresh, Math.min(pu - Date.now() + 500, 2 ** 31 - 1));
+      active = settings.enabled && !paused && !core.isBlocked(settings.blocklist, topUrl());
     } catch (e) {
       // Extension was reloaded or removed: stop quietly.
       active = false;
@@ -49,6 +59,7 @@
 
   refresh();
   try { store.onChange(refresh); } catch (e) { /* context gone */ }
+  try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.sh_paused_until) refresh(); }); } catch (e) { /* gone */ }
   // Safety net: pick up changes when coming back to this tab.
   const onVisible = () => { if (document.visibilityState === 'visible' && alive()) refresh(); };
   document.addEventListener('visibilitychange', onVisible);
@@ -259,6 +270,10 @@
       getClipboard,
       getField: (label) => findFieldValue(label, el),
       me: settings.me || {},
+      holidays: settings.holidays || [],
+      snBase: settings.snBase || '',
+      getClipboardAt: (n) => new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'clipAt', n }, (res) => { void chrome.runtime.lastError; r((res && res.text) || ''); }); } catch (e) { r(''); } }),
+      nextCounter: (name, start) => new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'counter', name, start }, (res) => { void chrome.runtime.lastError; r(res && res.n != null ? res.n : start || 1); }); } catch (e) { r(start || 1); } }),
       url: topUrl(),
       title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })(),
     };
@@ -284,8 +299,10 @@
    * via: 'hotkey' | 'hint' | 'picker' | 'menu' (for stats and Backspace-to-undo).
    */
   async function insertSnippet(el, snippet, replaceLength = 0, via = 'menu') {
-    const sn = resolve(snippet);
+    let sn = resolve(snippet);
     const ctx = expandCtx(el);
+    // Markdown snippets go in formatted where formatting is allowed.
+    if (sn.markdown && !sn.html && !isField(el)) sn = { ...sn, html: core.markdownToHtml(sn.body) };
 
     // Fill-in forms: ask first; the abbreviation stays if you cancel.
     const fields = core.parseForm(sn.html && !isField(el) ? sn.html : sn.body, ctx.getSnippet);
@@ -313,6 +330,7 @@
     }
 
     report('stat', { id: snippet.id, saved: insertedLength - replaceLength - (via === 'hotkey' ? 1 : 0) });
+    core.placeholderNames(sn.body).forEach((n) => insertedBlanks.add(n));
     lastExp = (replaceLength && simple && settings.undoExpand && (via === 'hotkey' || via === 'hint')) ? {
       el, abbr, before, time: Date.now(),
       end: isField(el) ? el.selectionEnd : null,
@@ -323,6 +341,21 @@
     const { text, caret } = await core.expandBody(sn.body, ctx);
     el.focus();
     if (replaceLength) selectAround(el, replaceLength);
+
+    // Workflows: [[%set(Field)]] fills named fields, [[%click(Button)]] presses buttons.
+    if (text.includes(core.ACTION)) {
+      if (replaceLength) insertText(el, '');
+      const steps = core.actionSteps(text.split(core.TAB_MARK).join('\t'));
+      await runSteps(el, steps);
+      return { length: steps.filter((x) => x.type === 'text').reduce((a, x) => a + x.value.length, 0), placeholders: true, split: true };
+    }
+
+    // A box that only takes so many characters: say so when the snippet doesn't fit.
+    if (isField(el) && el.maxLength > 0) {
+      const room = el.maxLength - (el.value.length - (el.selectionEnd - el.selectionStart));
+      const len = text.split(core.TAB_MARK)[0].length;
+      if (len > room) setTimeout(() => showBubble(el, 'tip', `<div class="tip"><span class="logo"></span>This box takes ${el.maxLength} characters, so only ${Math.max(0, room)} of ${len} fit</div>`, 6000), 50);
+    }
 
     // [[%tab]] splits the text over several boxes: fill one, move to the next text box, go on.
     const parts = text.split(core.TAB_MARK);
@@ -422,11 +455,15 @@
     const parts = hk.split('+');
     const key = parts.pop();
     const want = new Set(parts);
-    const code = key === 'Space' ? e.code === 'Space' || e.key === ' ' : e.key === key;
+    let code;
+    if (key === 'Space') code = e.code === 'Space' || e.key === ' ';
+    else if (key.length === 1) code = e.key.toLowerCase() === key.toLowerCase() || e.code === 'Key' + key.toUpperCase() || e.code === 'Digit' + key;
+    else code = e.key === key;
     return code &&
       e.shiftKey === want.has('Shift') && e.ctrlKey === want.has('Ctrl') &&
       e.altKey === want.has('Alt') && e.metaKey === want.has('Meta');
   }
+
 
   function tryMath(el, ctx, key) {
     let m;
@@ -442,10 +479,10 @@
   }
 
   function replaceMath(el, expr, back, fwd) {
-    const v = core.evaluateMath(expr);
+    const v = core.calc(expr);
     if (v === null) return false;
     selectAround(el, back, fwd);
-    insertText(el, core.formatNumber(v));
+    insertText(el, v);
     return true;
   }
 
@@ -634,99 +671,494 @@
       w.addEventListener('mousedown', onMouseDown, true);
       w.addEventListener('input', onInput, true);
       w.addEventListener('focusout', onFocusOut, true);
+      w.addEventListener('copy', onCopy, true);
     });
   }
 
-  /* -------------------------------------------------------------- picker */
+  /* ---------------------------------------- fill named fields, click buttons */
+
+  /** Finds the control for a field label (or a button, with kind 'button'), nearest visible first. */
+  function findControl(label, fromEl, kind = 'field') {
+    const want = normLabel(label);
+    if (!want) return null;
+    const score = (text) => {
+      const t = normLabel(text);
+      if (!t) return 0;
+      if (t === want) return 3;
+      if (t.startsWith(want + ' ') || t.endsWith(' ' + want)) return 2;
+      return 0;
+    };
+    const search = (scope) => {
+      let best = null;
+      const take = (sc, el) => {
+        if (!el || el === fromEl) return;
+        const v = visible(el) ? sc : sc - 10;
+        if (!best || v > best.score) best = { score: v, el };
+      };
+      walkDeep(scope, (el) => {
+        if (kind === 'button') {
+          const isBtn = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button' ||
+            (el.tagName === 'INPUT' && /^(submit|button)$/i.test(el.type)) || (el.tagName.includes('-') && el.hasAttribute('label') && /button/i.test(el.tagName));
+          if (!isBtn) return;
+          const text = el.getAttribute('aria-label') || el.getAttribute('title') || (el.tagName === 'INPUT' ? el.value : '') || el.getAttribute('label') || el.textContent;
+          const sc = score(text);
+          if (sc) take(sc, el);
+          return;
+        }
+        if (el.tagName === 'LABEL') {
+          const sc = score(el.textContent);
+          if (!sc) return;
+          const root = el.getRootNode();
+          let c = el.control || null;
+          if (!c && el.htmlFor && root.getElementById) c = root.getElementById(el.htmlFor);
+          if (!c) c = el.querySelector('input, textarea, select, [contenteditable="true"]');
+          take(sc + 0.5, c);
+          return;
+        }
+        for (const attr of ['label', 'aria-label', 'data-label', 'placeholder', 'title']) {
+          const a = el.getAttribute(attr);
+          if (!a) continue;
+          const sc = score(a);
+          if (sc && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || el.tagName.includes('-'))) take(sc, el);
+          break;
+        }
+      });
+      return best;
+    };
+    let fallback = null;
+    for (const scope of scopesFrom(fromEl)) {
+      const hit = search(scope);
+      if (hit && hit.score > 0) return hit.el;
+      if (hit && !fallback) fallback = hit.el;
+    }
+    return fallback;
+  }
+
+  /** The real input inside a control (web components keep theirs in a shadow root). */
+  function innerControl(c) {
+    if (!c) return null;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(c.tagName) || c.isContentEditable) return c;
+    if (c.shadowRoot) {
+      const inner = c.shadowRoot.querySelector('input:not([type=hidden]), textarea, select, [contenteditable="true"]');
+      if (inner) return innerControl(inner);
+    }
+    return c.querySelector ? c.querySelector('input:not([type=hidden]), textarea, select, [contenteditable="true"]') : null;
+  }
+
+  /** Puts a value in a field: text boxes are replaced, dropdowns pick the matching choice, checkboxes tick. */
+  function setControl(c, value) {
+    const v = String(value).replace(/^\n+|\n+$/g, '');
+    if (c.tagName === 'SELECT') {
+      const lv = v.trim().toLowerCase();
+      const opt = [...c.options].find((o) => o.text.trim().toLowerCase() === lv || o.value.toLowerCase() === lv) ||
+        [...c.options].find((o) => o.text.trim().toLowerCase().startsWith(lv));
+      if (opt) { c.value = opt.value; c.dispatchEvent(new Event('input', { bubbles: true })); notifyChanged(c); }
+      return !!opt;
+    }
+    if (c.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(c.type)) {
+      const want = /^(yes|true|on|checked|1|x)$/i.test(v.trim());
+      if (c.checked !== want) c.click();
+      return true;
+    }
+    c.focus();
+    if (isField(c)) c.select();
+    else { const sel = getSel(c); const r = c.ownerDocument.createRange(); r.selectNodeContents(c); sel.removeAllRanges(); sel.addRange(r); }
+    insertText(c, v);
+    if (isField(c)) notifyChanged(c);
+    return true;
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** Runs [[%set]], [[%click]] and [[%wait]] steps; plain text goes where the cursor is. Returns the last box used. */
+  async function runSteps(el, steps) {
+    let target = null; // a control picked by [[%set]]
+    let cur = el;
+    const missing = [];
+    for (const st of steps) {
+      if (st.type === 'text') {
+        if (target) { setControl(target, st.value); if (editableOf(target)) cur = editableOf(target); }
+        else { cur.focus(); insertText(cur, st.value); if (isField(cur)) notifyChanged(cur); }
+      } else if (st.type === 'set') {
+        const c = innerControl(findControl(st.value, cur));
+        if (!c) { missing.push(st.value); target = null; continue; }
+        target = c;
+      } else if (st.type === 'click') {
+        const b = findControl(st.value, cur, 'button');
+        if (b) { b.click(); await sleep(150); } else missing.push(st.value + ' button');
+        target = null;
+      } else if (st.type === 'wait') {
+        await sleep(+st.value || 0);
+      }
+    }
+    if (missing.length) {
+      showBubble(cur, 'tip', `<div class="tip"><span class="logo"></span>Couldn't find ${missing.map((m) => '“' + escHtml(m) + '”').join(', ')} on this page</div>`, 6000);
+    }
+    return cur;
+  }
+
+  /* --------------------------------------------------- save a form as snippet */
+
+  function labelFor(c) {
+    const root = c.getRootNode();
+    if (c.id && root.querySelector) {
+      try { const l = root.querySelector(`label[for="${CSS.escape(c.id)}"]`); if (l) return l.textContent; } catch (e) { /* ignore */ }
+    }
+    const wrap = c.closest && c.closest('label');
+    if (wrap) return wrap.textContent;
+    const lb = c.getAttribute('aria-labelledby');
+    if (lb && root.getElementById) return lb.split(/\s+/).map((id) => (root.getElementById(id) || {}).textContent || '').join(' ');
+    const host = root.host;
+    if (host && host.getAttribute('label')) return host.getAttribute('label');
+    return c.getAttribute('aria-label') || c.getAttribute('placeholder') || c.getAttribute('title') || '';
+  }
+
+  /** Everything filled in on this page's form, as [[%set(Label)]]value lines. */
+  function captureForm() {
+    const lines = [];
+    const seen = new Set();
+    walkDeep(topDocument().documentElement, (el) => {
+      if (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !el.isContentEditable) return;
+      if (el.isContentEditable && el.parentElement && el.parentElement.isContentEditable) return;
+      if (el.tagName === 'INPUT' && /^(hidden|password|submit|button|file|image|reset)$/i.test(el.type)) return;
+      if (el.disabled || el.readOnly || !visible(el)) return;
+      const raw = labelFor(el).replace(/mandatory\s*-\s*must be populated before submit/ig, '').replace(/[*:]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 60) return;
+      let value;
+      if (el.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(el.type)) { if (!el.checked) return; value = 'yes'; }
+      else value = controlValue(el);
+      if (value == null || !String(value).trim()) return;
+      const key = raw.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      lines.push(`[[%set(${raw.replace(/[|()[\]]/g, '')})]]${String(value).trim()}`);
+    });
+    return lines.join('\n');
+  }
+
+  /* ------------------------------------------------------------- text tools */
+
+  const TEXT_TOOLS = [
+    ['UPPERCASE', (t) => t.toUpperCase()],
+    ['lowercase', (t) => t.toLowerCase()],
+    ['Title Case', (t) => t.toLowerCase().replace(/(^|[\s(\-"'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase())],
+    ['Sentence case', (t) => t.toLowerCase().replace(/(^\s*|[.!?]\s+|\n\s*)(\p{L})/gu, (m, a, b) => a + b.toUpperCase())],
+    ['Tidy spacing', (t) => t.replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ ([,.!?;:])/g, '$1').trim()],
+    ['Join into one line', (t) => t.replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim()],
+    ['Bullet list', (t) => t.split(/\n/).map((x) => x.trim()).filter(Boolean).map((x) => '• ' + x.replace(/^[-*•]\s*/, '')).join('\n')],
+    ['Numbered list', (t) => t.split(/\n/).map((x) => x.trim()).filter(Boolean).map((x, i) => (i + 1) + '. ' + x.replace(/^(\d+[.)]|[-*•])\s*/, '')).join('\n')],
+    ['Sort lines A→Z', (t) => t.split(/\n/).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })).join('\n')],
+    ['Remove duplicate lines', (t) => { const seen = new Set(); return t.split(/\n/).filter((x) => { const k = x.trim().toLowerCase(); if (k && seen.has(k)) return false; seen.add(k); return true; }).join('\n'); }],
+  ];
+
+  let tools = null;
+
+  /** A menu of text changes for the selected text (in a text box it's replaced; elsewhere copied). */
+  function openTextTools() {
+    closeTextTools();
+    let el = editableOf(deepActive());
+    let text = '';
+    let saved = null;
+    if (el) {
+      const ctx = caretContext(el);
+      text = ctx ? ctx.selected : '';
+      if (isField(el) && !text) { el.select(); text = el.value; }
+      else if (!text && el.isContentEditable) { const sel = getSel(el); const r = el.ownerDocument.createRange(); r.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(r); text = sel.toString(); }
+      saved = saveSelection(el);
+    } else {
+      text = String(document.getSelection() || '');
+    }
+    if (!text.trim()) { if (el) showBubble(el, 'tip', '<div class="tip"><span class="logo"></span>Select some text first</div>', 3000); return; }
+    const doc = el ? el.ownerDocument : document;
+    const win = doc.defaultView;
+    const c = palette(win);
+    let rect;
+    if (el) rect = isField(el) ? el.getBoundingClientRect() : caretRect(el);
+    else { const r = document.getSelection().getRangeAt(0).getBoundingClientRect(); rect = r; }
+    const host = doc.createElement('sniphawk-tools');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+        .m { position: fixed; width: 250px; padding: 6px; border-radius: 12px; font: 13px/1.35 "Segoe UI", system-ui, -apple-system, sans-serif;
+          background: ${c.bg}; color: ${c.text}; border: 1px solid ${c.border}; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+        .h { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: ${c.text3}; padding: 4px 8px 6px; }
+        button { display: flex; width: 100%; gap: 8px; align-items: center; text-align: left; border: 0; background: transparent; color: inherit;
+          font: inherit; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+        button:hover, button:focus { background: ${c.soft}; outline: none; }
+        kbd { margin-left: auto; font: 11px ui-monospace, monospace; color: ${c.text3}; }
+      </style><div class="m" role="menu"><div class="h">Text tools ${el ? '' : '· result is copied'}</div>
+      ${TEXT_TOOLS.map(([name], i) => `<button role="menuitem" data-i="${i}">${escHtml(name)}<kbd>${i < 9 ? i + 1 : 0}</kbd></button>`).join('')}</div>`;
+    (doc.body || doc.documentElement).appendChild(host);
+    const m = root.querySelector('.m');
+    m.style.left = Math.max(6, Math.min(rect.left, win.innerWidth - 262)) + 'px';
+    const top = rect.bottom + 6 + 380 > win.innerHeight ? Math.max(6, rect.top - 386) : rect.bottom + 6;
+    m.style.top = top + 'px';
+    const apply = async (i) => {
+      const out = TEXT_TOOLS[i][1](text);
+      closeTextTools();
+      if (el) {
+        restoreSelection(el, saved);
+        insertText(el, out);
+        if (isField(el)) notifyChanged(el);
+      } else {
+        try { await navigator.clipboard.writeText(out); } catch (e) {
+          const ta = document.createElement('textarea'); ta.value = out; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+        }
+      }
+    };
+    m.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) apply(+b.dataset.i); });
+    const onKey = (e) => {
+      if (!e.composedPath().includes(host)) return;
+      e.stopPropagation();
+      const btns = [...root.querySelectorAll('button')];
+      const i = btns.indexOf(root.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); closeTextTools(); if (el) restoreSelection(el, saved); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); btns[(i + 1) % btns.length].focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); btns[(i - 1 + btns.length) % btns.length].focus(); }
+      else if (/^[0-9]$/.test(e.key)) { e.preventDefault(); const n = e.key === '0' ? 9 : +e.key - 1; if (TEXT_TOOLS[n]) apply(n); }
+    };
+    doc.addEventListener('keydown', onKey, true);
+    const outside = (e) => { if (!e.composedPath().includes(host)) closeTextTools(); };
+    doc.addEventListener('mousedown', outside, true);
+    tools = { host, cleanup: () => { doc.removeEventListener('keydown', onKey, true); doc.removeEventListener('mousedown', outside, true); } };
+    root.querySelector('button').focus();
+  }
+  function closeTextTools() {
+    if (!tools) return;
+    tools.cleanup();
+    tools.host.remove();
+    tools = null;
+  }
+
+  /* -------------------------------------------------- leftover blank warning */
+
+  const insertedBlanks = new Set(); // %placeholders% SnipHawk put on this page
+  let bypassBlanksUntil = 0;
+
+  /** Text boxes near `from` that still contain a placeholder SnipHawk inserted. */
+  function leftoverBlanks(from) {
+    if (!settings.blankWarning || !insertedBlanks.size || Date.now() < bypassBlanksUntil) return [];
+    const found = [];
+    const doc = from.ownerDocument || document;
+    walkDeep(doc.documentElement, (el) => {
+      const ed = editableOf(el);
+      if (ed !== el || !visible(el)) return;
+      const text = isField(el) ? el.value : el.innerText;
+      for (const name of insertedBlanks) if (text && text.includes(name)) { found.push({ el, name }); break; }
+    });
+    return found;
+  }
+
+  function warnBlanks(found, proceed) {
+    const { el, name } = found[0];
+    const doc = el.ownerDocument;
+    const c = palette(doc.defaultView);
+    const host = doc.createElement('sniphawk-warn');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; inset: 0;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+        .back { position: fixed; inset: 0; background: rgba(5,8,14,.35); display: grid; place-items: start center; padding-top: 14vh; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+        .d { width: min(440px, calc(100vw - 32px)); background: ${c.bg}; color: ${c.text}; border: 1px solid ${c.border}; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.45); padding: 18px 20px 16px; }
+        h3 { margin: 0 0 6px; font-size: 15px; } p { margin: 0; color: ${c.text2}; } code { font: 600 13px ui-monospace, monospace; color: ${c.accent2}; }
+        .a { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+        button { height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid ${c.border}; background: ${c.bg2}; color: ${c.text}; font: inherit; font-weight: 600; cursor: pointer; }
+        button.go { background: ${c.accent}; border-color: ${c.accent}; color: #1a1204; }
+      </style><div class="back"><div class="d" role="alertdialog" aria-modal="true">
+        <h3>A blank is still empty</h3><p><code>${escHtml(name)}</code> is still in your text${found.length > 1 ? `, and ${found.length - 1} more` : ''}. Fill it in before it goes out?</p>
+        <div class="a"><button class="send">Send anyway</button><button class="go">Fill it in</button></div></div></div>`;
+    (doc.body || doc.documentElement).appendChild(host);
+    const close = () => host.remove();
+    root.querySelector('.go').addEventListener('click', () => {
+      close();
+      session = { el, names: [...insertedBlanks], from: 0 };
+      el.focus();
+      selectNextPlaceholder(el);
+    });
+    root.querySelector('.send').addEventListener('click', () => {
+      close();
+      found.forEach((f) => insertedBlanks.delete(f.name));
+      bypassBlanksUntil = Date.now() + 10000;
+      proceed();
+    });
+    root.querySelector('.go').focus();
+  }
+
+  const SEND_WORDS = /^(send|submit|save|post|update|reply|reply all|resolve|close|add|done|ok|publish|share|comment)\b/i;
+
+  function onClickCapture(e) {
+    if (!active || !insertedBlanks.size) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    const btn = path.find((n) => n && n.nodeType === 1 && (n.tagName === 'BUTTON' || n.getAttribute('role') === 'button' || (n.tagName === 'INPUT' && /^(submit|button)$/i.test(n.type))));
+    if (!btn) return;
+    const label = (btn.getAttribute('aria-label') || btn.getAttribute('title') || btn.value || btn.textContent || '').trim();
+    if (!SEND_WORDS.test(label)) return;
+    const found = leftoverBlanks(btn);
+    if (!found.length) return;
+    stop(e);
+    warnBlanks(found, () => btn.click());
+  }
+
+  function onSubmitCapture(e) {
+    if (!active || !insertedBlanks.size) return;
+    const found = leftoverBlanks(e.target);
+    if (!found.length) return;
+    stop(e);
+    const form = e.target;
+    warnBlanks(found, () => { if (form.requestSubmit) form.requestSubmit(); else form.submit(); });
+  }
+
+  /* ---------------------------------------------------------- clipboard copies */
+
+  function onCopy() {
+    if (!active || !settings.clipHistory) return;
+    let text = '';
+    const a = deepActive();
+    if (a && isField(a)) {
+      if (a.tagName === 'INPUT' && a.type === 'password') return;
+      text = a.value.slice(a.selectionStart, a.selectionEnd);
+    } else {
+      text = String(getSelection() || '');
+    }
+    if (text.trim()) report('copied', { text });
+  }
+
+  /* ------------------------------------------------------------ the picker */
 
   let picker = null;
 
-  /** Ctrl+Shift+Space: a searchable list of snippets right where you're typing. */
-  function openPicker(el) {
+  /** The snippet picker: favorites, this site's and recent snippets, plus emoji (:), clipboard (#) and commands (>). */
+  async function openPicker(el) {
     closePicker();
     const doc = el.ownerDocument;
     const win = doc.defaultView;
-    // Remember where to put the snippet.
-    let saved;
-    if (isField(el)) saved = { start: el.selectionStart, end: el.selectionEnd };
-    else { const sel = getSel(el); saved = sel.rangeCount ? { range: sel.getRangeAt(0).cloneRange() } : {}; }
-
-    // Place it under the caret (or the box).
+    const saved = saveSelection(el);
     let rect = el.getBoundingClientRect();
-    if (!isField(el) && saved.range) {
-      const rr = saved.range.getClientRects();
-      if (rr.length) rect = rr[rr.length - 1];
-    }
+    if (!isField(el) && saved.range) { const rr = saved.range.getClientRects(); if (rr.length) rect = rr[rr.length - 1]; }
+    else if (isField(el)) rect = caretRect(el);
+
+    const stats = await new Promise((r) => { try { chrome.storage.local.get('sh_stats', (g) => r((g && g.sh_stats) || {})); } catch (e) { r({}); } });
+    const clips = await new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'clips' }, (res) => { void chrome.runtime.lastError; r((res && res.list) || []); }); } catch (e) { r([]); } });
+    const uses = (stats && stats.snippets) || {};
+    const url = topUrl();
+    const siteFolders = new Set(folders.filter((f) => f.sites && core.isBlocked(String(f.sites).split(/[,\s]+/).filter(Boolean), url)).map((f) => f.id));
+    const forSite = (s) => siteFolders.has(s.folderId) || (s.variants || []).some((v) => core.isBlocked(String(v.sites || '').split(/[,\s]+/).filter(Boolean), url));
+    const c = palette(win);
     const host = doc.createElement('sniphawk-picker');
     host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0;';
     const root = host.attachShadow({ mode: 'closed' });
-    const dark = win.matchMedia && win.matchMedia('(prefers-color-scheme: dark)').matches && settings.theme !== 'light' || settings.theme === 'dark';
     root.innerHTML = `
       <style>
-        :host { all: initial; }
-        .box { position: fixed; width: 380px; max-height: 360px; display: flex; flex-direction: column; overflow: hidden;
+        .box { position: fixed; width: 400px; max-height: 420px; display: flex; flex-direction: column; overflow: hidden;
           font: 13.5px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; border-radius: 12px;
-          background: ${dark ? '#161c28' : '#ffffff'}; color: ${dark ? '#e8ecf4' : '#141a26'};
-          border: 1px solid ${dark ? '#313d55' : '#d6dce8'}; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
-        .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid ${dark ? '#263044' : '#e6eaf2'}; }
-        .logo { width: 18px; height: 18px; border-radius: 5px; background: #f59e0b; flex: none; }
+          background: ${c.bg}; color: ${c.text}; border: 1px solid ${c.border}; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+        .top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid ${c.line}; }
+        .logo { width: 18px; height: 18px; border-radius: 5px; background: ${c.accent}; flex: none; }
         input { flex: 1; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; }
         .list { overflow: auto; padding: 6px; }
-        .it { padding: 7px 10px; border-radius: 8px; cursor: pointer; }
-        .it.on { background: ${dark ? 'rgba(245,158,11,.16)' : 'rgba(217,119,6,.12)'}; }
-        .ab { font: 600 12.5px ui-monospace, Consolas, monospace; color: ${dark ? '#fbbf24' : '#b45309'}; }
-        .tag { font: 600 10px system-ui, sans-serif; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: ${dark ? 'rgba(245,158,11,.16)' : 'rgba(217,119,6,.12)'}; }
-        .pv { font-size: 12.5px; color: ${dark ? '#a9b3c6' : '#4d5870'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .empty { padding: 18px; text-align: center; color: ${dark ? '#707c93' : '#8590a6'}; }
-        .foot { padding: 6px 12px; font-size: 11.5px; color: ${dark ? '#707c93' : '#8590a6'}; border-top: 1px solid ${dark ? '#263044' : '#e6eaf2'}; }
+        .sec { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: ${c.text3}; padding: 8px 10px 4px; }
+        .it { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+        .it.on { background: ${c.soft}; }
+        .tx { flex: 1; min-width: 0; }
+        .ab { font: 600 12.5px ui-monospace, Consolas, monospace; color: ${c.accent2}; }
+        .tag { font: 600 10px system-ui, sans-serif; margin-left: 6px; padding: 0 5px; border-radius: 4px; background: ${c.soft}; }
+        .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+        .pv { font-size: 12.5px; color: ${c.text2}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .big { font-size: 20px; width: 28px; text-align: center; flex: none; }
+        .empty { padding: 18px; text-align: center; color: ${c.text3}; }
+        .foot { padding: 6px 12px; font-size: 11.5px; color: ${c.text3}; border-top: 1px solid ${c.line}; }
       </style>
-      <div class="box" role="dialog" aria-label="SnipHawk snippets">
+      <div class="box" role="dialog" aria-label="SnipHawk">
         <div class="top"><span class="logo"></span><input placeholder="Search snippets" aria-label="Search snippets"></div>
         <div class="list" role="listbox"></div>
-        <div class="foot">↑↓ choose · Enter insert · Esc close</div>
+        <div class="foot">Enter insert · Esc close · <b>:</b> emoji · <b>#</b> clipboard · <b>&gt;</b> commands</div>
       </div>`;
     (doc.body || doc.documentElement).appendChild(host);
     const box = root.querySelector('.box');
-    const vw = win.innerWidth;
-    const vh = win.innerHeight;
-    let left = Math.max(8, Math.min(rect.left, vw - 392));
     let top = rect.bottom + 6;
-    if (top + 360 > vh && rect.top > 370) top = rect.top - 366;
-    box.style.left = left + 'px';
+    if (top + 420 > win.innerHeight && rect.top > 430) top = rect.top - 426;
+    box.style.left = Math.max(8, Math.min(rect.left, win.innerWidth - 412)) + 'px';
     box.style.top = Math.max(8, top) + 'px';
 
     const input = root.querySelector('input');
     const list = root.querySelector('.list');
+    const lookupFn = (n) => lookup(n);
     let items = [];
     let sel = 0;
-    const lookupFn = core.makeLookup(snippets, settings.caseSensitive);
-    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const preview = (s) => (s.private ? '••••••' : core.humanize(s.body, lookupFn).slice(0, 90));
+    const snipItem = (s) => ({ kind: 'snip', s, html: `<div class="tx"><div>${s.color ? `<span class="dot" style="background:${escHtml(s.color)}"></span>` : ''}<span class="ab">${escHtml(s.name)}</span>${s.favorite ? '<span class="tag">★</span>' : ''}${s.html || s.markdown ? '<span class="tag">Formatted</span>' : ''}</div><div class="pv">${escHtml(preview(s))}</div></div>` });
+    const COMMANDS = [
+      ['New snippet', () => report('formCaptured', { body: '', title: '' })],
+      ['Save this form as a snippet', () => { const body = captureForm(); report('formCaptured', { body, title: '' }); }],
+      ['Text tools for the selection', () => { restoreSelection(el, saved); openTextTools(); }],
+      ['Pause SnipHawk for an hour', () => report('pause', { minutes: 60 })],
+      ['Turn SnipHawk off on this site', async () => { const d = await store.load(); let h = ''; try { h = new URL(url).hostname; } catch (e) { /* ignore */ } if (h && !d.settings.blocklist.includes(h)) { d.settings.blocklist.push(h); await store.save(d); } }],
+      ['Open SnipHawk', () => report('openOptions', {})],
+      ['Open Insights', () => report('openOptions', { hash: '#insights' })],
+    ];
     const render = () => {
-      const q = input.value.trim().toLowerCase();
-      items = activeSnippets
-        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q))
-        .map((s) => {
-          const n = s.name.toLowerCase();
-          return { s, rank: !q ? 0 : n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3 };
-        })
-        .sort((a, b) => a.rank - b.rank || a.s.name.localeCompare(b.s.name))
-        .map((x) => x.s)
-        .slice(0, 50);
+      const raw = input.value;
+      const q = raw.trim().toLowerCase();
+      const sections = [];
+      if (q.startsWith('>')) {
+        const qq = q.slice(1).trim();
+        sections.push(['Commands', COMMANDS.filter(([n]) => !qq || n.toLowerCase().includes(qq)).map(([n, fn]) => ({ kind: 'cmd', fn, html: `<div class="tx">${escHtml(n)}</div>` }))]);
+      } else if (q.startsWith('#')) {
+        const qq = q.slice(1).trim();
+        sections.push(['Recent copies', clips.map((t, i) => ({ t, i })).filter(({ t }) => !qq || t.toLowerCase().includes(qq))
+          .map(({ t, i }) => ({ kind: 'text', text: t, html: `<span class="big" style="font-size:12px;color:${c.text3}">${i + 1}</span><div class="tx"><div class="pv" style="color:${c.text}">${escHtml(t.replace(/\s+/g, ' ').slice(0, 120))}</div></div>` }))]);
+      } else if (q.startsWith(':')) {
+        const qq = q.slice(1).trim();
+        const ex = SH.extras;
+        const emo = ex.EMOJI.filter(([k, , words]) => !qq || k.includes(qq) || words.includes(qq)).slice(0, 40)
+          .map(([k, v]) => ({ kind: 'text', text: v, html: `<span class="big">${v}</span><div class="tx"><span class="ab">:${escHtml(k)}:</span></div>` }));
+        const sym = ex.SYMBOL_PICKS.filter(([v, name]) => !qq || name.includes(qq)).slice(0, 30)
+          .map(([v, name]) => ({ kind: 'text', text: v, html: `<span class="big">${escHtml(v)}</span><div class="tx">${escHtml(name)}</div>` }));
+        sections.push(['Emoji', emo], ['Symbols', sym]);
+      } else if (!q) {
+        const fav = activeSnippets.filter((s) => s.favorite);
+        const site = settings.siteFirst !== false ? activeSnippets.filter((s) => !s.favorite && forSite(s)) : [];
+        const shown = new Set([...fav, ...site].map((s) => s.id));
+        const recent = activeSnippets.filter((s) => !shown.has(s.id) && uses[s.id]).sort((a, b) => uses[b.id].last - uses[a.id].last).slice(0, 5);
+        recent.forEach((s) => shown.add(s.id));
+        const rest = activeSnippets.filter((s) => !shown.has(s.id)).sort((a, b) => a.name.localeCompare(b.name));
+        sections.push(['Favorites', fav.map(snipItem)], ['For this site', site.map(snipItem)], ['Recent', recent.map(snipItem)], ['All snippets', rest.slice(0, 60).map(snipItem)]);
+      } else {
+        const hits = activeSnippets
+          .filter((s) => s.name.toLowerCase().includes(q) || (!s.private && s.body.toLowerCase().includes(q)) || (s.tags || []).some((t) => t.toLowerCase().includes(q)) || (s.note || '').toLowerCase().includes(q))
+          .map((s) => {
+            const n = s.name.toLowerCase();
+            let rank = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3;
+            if (s.favorite) rank -= 0.5;
+            if (settings.siteFirst !== false && forSite(s)) rank -= 0.3;
+            return { s, rank };
+          })
+          .sort((a, b) => a.rank - b.rank || a.s.name.localeCompare(b.s.name))
+          .slice(0, 50).map((x) => snipItem(x.s));
+        sections.push(['', hits]);
+        if (q.length >= 2) {
+          const emo = SH.extras.EMOJI.filter(([k, , words]) => k.includes(q) || words.split(' ').some((w) => w.startsWith(q))).slice(0, 6)
+            .map(([k, v]) => ({ kind: 'text', text: v, html: `<span class="big">${v}</span><div class="tx"><span class="ab">:${escHtml(k)}:</span></div>` }));
+          sections.push(['Emoji', emo]);
+        }
+      }
+      items = [];
+      let html = '';
+      for (const [title, arr] of sections) {
+        if (!arr.length) continue;
+        if (title) html += `<div class="sec">${escHtml(title)}</div>`;
+        for (const it of arr) { html += `<div class="it ${items.length === sel ? 'on' : ''}" data-i="${items.length}" role="option">${it.html}</div>`; items.push(it); }
+      }
       sel = Math.min(sel, Math.max(0, items.length - 1));
-      list.innerHTML = items.length ? items.map((s, i) => `
-        <div class="it ${i === sel ? 'on' : ''}" data-i="${i}" role="option">
-          <div><span class="ab">${esc(s.name)}</span>${s.html ? '<span class="tag">Formatted</span>' : ''}</div>
-          <div class="pv">${esc(core.humanize(s.body, lookupFn).slice(0, 90))}</div>
-        </div>`).join('') : '<div class="empty">No matching snippets</div>';
+      list.innerHTML = html || `<div class="empty">${q.startsWith('#') ? 'Nothing copied yet in this browser session' : 'Nothing matches'}</div>`;
       const on = list.querySelector('.it.on');
       if (on) on.scrollIntoView({ block: 'nearest' });
     };
-    const choose = (s) => {
+    const choose = (it) => {
       closePicker();
-      el.focus();
-      if (isField(el)) el.setSelectionRange(saved.start, saved.end);
-      else if (saved.range) { const sl = getSel(el); sl.removeAllRanges(); sl.addRange(saved.range); }
-      insertSnippet(el, s, 0, 'picker');
+      if (it.kind === 'cmd') { it.fn(); return; }
+      restoreSelection(el, saved);
+      if (it.kind === 'text') { insertText(el, it.text); if (isField(el)) notifyChanged(el); return; }
+      insertSnippet(el, it.s, 0, 'picker');
     };
     input.addEventListener('input', () => { sel = 0; render(); });
     input.addEventListener('keydown', (e) => {
@@ -734,21 +1166,11 @@
       if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); render(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); render(); }
       else if (e.key === 'Enter') { e.preventDefault(); if (items[sel]) choose(items[sel]); }
-      else if (e.key === 'Escape') {
-        e.preventDefault();
-        closePicker();
-        el.focus();
-        if (isField(el)) el.setSelectionRange(saved.start, saved.end);
-        else if (saved.range) { const sl = getSel(el); sl.removeAllRanges(); sl.addRange(saved.range); }
-      }
+      else if (e.key === 'Escape') { e.preventDefault(); closePicker(); restoreSelection(el, saved); }
     });
-    // Keep the page's own shortcuts out of the search box.
     ['keyup', 'keypress'].forEach((t) => input.addEventListener(t, (e) => e.stopPropagation()));
     list.addEventListener('mousedown', (e) => e.preventDefault());
-    list.addEventListener('click', (e) => {
-      const it = e.target.closest('.it');
-      if (it) choose(items[+it.dataset.i]);
-    });
+    list.addEventListener('click', (e) => { const it = e.target.closest('.it'); if (it) choose(items[+it.dataset.i]); });
     const outside = (e) => { if (!e.composedPath().includes(host)) closePicker(); };
     doc.addEventListener('mousedown', outside, true);
     picker = { host, cleanup: () => doc.removeEventListener('mousedown', outside, true) };
@@ -881,7 +1303,7 @@
       const lw = settings.caseSensitive ? w : w.toLowerCase();
       const items = activeSnippets
         .filter((x) => (settings.caseSensitive ? x.name : x.name.toLowerCase()).startsWith(lw))
-        .sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name))
+        .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) || a.name.length - b.name.length || a.name.localeCompare(b.name))
         .slice(0, 3);
       if (items.length) return { word: w, items };
     }
@@ -891,7 +1313,7 @@
   function showHint(el, m) {
     const lookupFn = (n) => lookup(n);
     const rows = m.items.map((x, i) => `<div class="row ${i === 0 ? 'on' : ''}"><span class="ab">${escHtml(x.name)}</span>
-      <span class="pv">${escHtml(core.humanize(x.body, lookupFn).slice(0, 70))}</span>${i === 0 ? '<span class="k">Tab</span>' : ''}</div>`).join('');
+      <span class="pv">${escHtml(x.private ? '••••••' : core.humanize(x.body, lookupFn).slice(0, 70))}</span>${i === 0 ? '<span class="k">Tab</span>' : ''}</div>`).join('');
     const b = showBubble(el, 'hint', rows, 0);
     b.word = m.word;
     b.items = m.items;
@@ -1097,6 +1519,22 @@
     const mods = e.ctrlKey || e.altKey || e.metaKey;
     const modifierOnly = ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key);
 
+    // A snippet's own keyboard shortcut.
+    if (!modifierOnly && shortcuts.length && (e.ctrlKey || e.altKey || e.metaKey)) {
+      const hit = shortcuts.find((x) => hotkeyMatches(e, x.hk));
+      if (hit) { stop(e); hideBubble(); insertSnippet(el, hit.s, 0, 'shortcut'); return; }
+    }
+
+    // Ctrl+Enter sends in many apps: check for blanks left in first.
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && insertedBlanks.size) {
+      const found = leftoverBlanks(el);
+      if (found.length) {
+        stop(e);
+        warnBlanks(found, () => { el.focus(); showBubble(el, 'tip', '<div class="tip"><span class="logo"></span>Press Ctrl+Enter again to send</div>', 4000); });
+        return;
+      }
+    }
+
     // Backspace right after an expansion brings the abbreviation back.
     if (lastExp && !modifierOnly) {
       if (e.key === 'Backspace' && !mods && !e.shiftKey && canUndo(el)) { stop(e); undoExpansion(el); return; }
@@ -1148,6 +1586,62 @@
     if (!plain) return;
     let ctx = caretContext(el);
     if (!ctx) return;
+
+    const delimiter = ctx.collapsed && (e.key === ' ' || e.key === 'Enter' || e.key === 'Tab' || /^[.,!?;:)]$/.test(e.key));
+
+    // Auto-expand snippets: they go in when you finish typing them, no hotkey needed.
+    if (delimiter && !inCodeEditor(el)) {
+      const hit = core.matchAbbreviation(ctx.before, lookupAuto);
+      if (hit) {
+        stop(e);
+        hideBubble();
+        const key = e.key;
+        insertSnippet(el, hit.snippet, hit.length, 'hotkey').then(() => {
+          if (key === ' ' || /^[.,!?;:)]$/.test(key)) insertText(el, key);
+          else if (key === 'Enter' && el.tagName === 'TEXTAREA') insertText(el, '\n');
+          else if (key === 'Enter' && el.isContentEditable) el.ownerDocument.execCommand('insertParagraph');
+        });
+        return;
+      }
+    }
+
+    // Emoji: :thumbsup: becomes 👍 when you type the closing colon.
+    if (settings.emoji !== false && e.key === ':' && ctx.collapsed && !inCodeEditor(el)) {
+      const m = ctx.before.match(/(^|[\s(\[])(:([a-z0-9_+-]{1,30}))$/i);
+      const hit = m && SH.extras.EMOJI.find(([k]) => k === m[3].toLowerCase());
+      if (hit) {
+        stop(e);
+        selectAround(el, m[2].length);
+        insertText(el, hit[1]);
+        return;
+      }
+    }
+
+    if ((e.key === ' ' || e.key === 'Enter' || /^[.,!?;:)]$/.test(e.key)) && ctx.collapsed && !inCodeEditor(el) && !(el.tagName === 'INPUT' && /^(url|email)$/i.test(el.type))) {
+      const word = (ctx.before.match(/(\S+)$/) || [])[1] || '';
+      // Ticket numbers become links to the ServiceNow record (in emails and other rich editors).
+      if (settings.ticketLinks !== false && settings.snBase && !isField(el) && core.TICKET_RE.test(word)) {
+        const url = core.ticketUrl(word, settings.snBase);
+        if (url) {
+          stop(e);
+          selectAround(el, word.length);
+          const after = e.key === ' ' ? '&nbsp;' : e.key === 'Enter' ? '<br>' : escHtml(e.key);
+          selfInput++;
+          try { el.ownerDocument.execCommand('insertHTML', false, `<a href="${escHtml(url)}">${escHtml(word.toUpperCase())}</a>${after}`); } finally { selfInput--; }
+          return;
+        }
+      }
+      // Symbols: -> becomes →, (c) becomes ©, 72deg becomes 72°.
+      if (settings.symbols !== false && e.key !== 'Enter') {
+        const sym = SH.extras.SYMBOLS.find(([k]) => word === k);
+        const deg = word.match(/^(-?\d+(?:\.\d+)?)deg$/i);
+        if (sym || deg) {
+          selectAround(el, sym ? sym[0].length : word.length);
+          insertText(el, sym ? sym[1] : deg[1] + '°');
+          ctx = caretContext(el) || ctx;
+        }
+      }
+    }
 
     // Typo fixer: when a word ends, fix it if it's a known typo (the key you pressed still types).
     if (settings.autocorrect && ctx.collapsed && (e.key === ' ' || /^[.,!?;:)]$/.test(e.key)) && !inCodeEditor(el)) {
@@ -1230,6 +1724,10 @@
   window.addEventListener('focusout', onFocusOut, true);
   window.addEventListener('scroll', onScroll, true);
   window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('copy', onCopy, true);
+  window.addEventListener('cut', onCopy, true);
+  window.addEventListener('click', onClickCapture, true);
+  window.addEventListener('submit', onSubmitCapture, true);
   // Marks this page as having SnipHawk, so the page around a frame doesn't add a second copy.
   try { document.documentElement.setAttribute('data-sniphawk', version); } catch (e) { /* ignore */ }
   // Focus moving into a frame blurs this window: that's when editor frames get SnipHawk.
@@ -1250,6 +1748,11 @@
       window.removeEventListener('focusout', onFocusOut, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('copy', onCopy, true);
+      window.removeEventListener('cut', onCopy, true);
+      window.removeEventListener('click', onClickCapture, true);
+      window.removeEventListener('submit', onSubmitCapture, true);
+      closeTextTools();
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisible);
       walkDeep(document.documentElement, (node) => {
@@ -1285,6 +1788,24 @@
         if (!el || !snip) { reply({ ok: false }); return; }
         insertSnippet(el, snip, 0, 'menu').then(() => reply({ ok: true }), () => reply({ ok: false }));
         return true;
+      }
+      if (msg && msg.type === 'textTools') {
+        if (window === window.top || document.hasFocus()) openTextTools();
+        reply({ ok: true });
+        return;
+      }
+      if (msg && msg.type === 'captureForm') {
+        const body = captureForm();
+        if (body) {
+          report('formCaptured', { body, title: '' });
+          const a = editableOf(deepActive());
+          if (a) showBubble(a, 'tip', '<div class="tip"><span class="logo"></span>Saved the form. Finish the new snippet in the tab that opened.</div>', 5000);
+        } else {
+          const a = editableOf(deepActive());
+          if (a) showBubble(a, 'tip', '<div class="tip"><span class="logo"></span>Nothing filled in on this form yet</div>', 4000);
+        }
+        reply({ ok: !!body });
+        return;
       }
       if (msg && msg.type === 'hasEditable') {
         reply({ ok: !!editableOf(deepActive()) });
