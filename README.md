@@ -63,6 +63,10 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 
 *My info* starts empty: SnipHawk never fills in example names or companies.
 
+### SnipHawk Desktop
+
+[SnipHawk Desktop](https://github.com/adamglassner/SnipHawkDesktop) puts these same snippets into every Windows app (Outlook, Teams, Word, Notepad…). In SnipHawk's **Settings**, turn on **Keep SnipHawk Desktop up to date**: SnipHawk then saves a copy to `Downloads/SnipHawk backups/SnipHawk-desktop.json` whenever you change a snippet, and SnipHawk Desktop picks it up within a few seconds.
+
 SnipHawk works in normal text boxes, text areas and rich editors (Gmail, Outlook on the web, most chat and comment boxes). Password, email and number boxes don't allow it, and editors that draw their own text (like Google Docs pages) ignore it.
 
 ## Install

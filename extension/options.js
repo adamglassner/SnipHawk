@@ -1889,6 +1889,12 @@
     flag('#set-clips', 'clipHistory');
     flag('#set-sitefirst', 'siteFirst');
     flag('#set-ticketlinks', 'ticketLinks');
+    $('#set-desktop').addEventListener('change', async (e) => {
+      data.settings.desktopSync = e.target.checked;
+      await flush();
+      if (e.target.checked) saveDesktopNow(false);
+    });
+    $('#desktop-now').addEventListener('click', () => saveDesktopNow(true));
     $('#set-snbase').addEventListener('change', (e) => {
       data.settings.snBase = e.target.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
       e.target.value = data.settings.snBase;
@@ -2050,6 +2056,8 @@
     $('#set-builtin').checked = st.builtInTypos !== false;
     $('#set-sugg').checked = st.suggestions !== false;
     $('#set-symbols').checked = st.symbols !== false;
+    $('#set-desktop').checked = !!st.desktopSync;
+    renderDesktopInfo();
     $('#set-emoji').checked = st.emoji !== false;
     $('#set-blanks').checked = st.blankWarning !== false;
     $('#set-clips').checked = st.clipHistory !== false;
@@ -2445,6 +2453,21 @@
   }
 
   /* ------------------------------------------------------- backups and subs */
+
+  async function renderDesktopInfo() {
+    const t = (await chrome.storage.local.get('sh_desktop_last')).sh_desktop_last;
+    const el = $('#desktop-last');
+    if (el) el.textContent = t ? core.formatDate(new Date(t), 'MMM D, h:mm A') : 'Not yet';
+  }
+
+  function saveDesktopNow(loud) {
+    chrome.runtime.sendMessage({ type: 'desktopNow' }, (r) => {
+      void chrome.runtime.lastError;
+      if (r && r.ok) { if (loud) toast('Saved for SnipHawk Desktop'); }
+      else toast('Couldn\'t save for SnipHawk Desktop' + (r && r.error ? ': ' + r.error : ''), 'error');
+      renderDesktopInfo();
+    });
+  }
 
   async function renderBackupInfo() {
     $$('#set-autobackup button').forEach((b) => b.classList.toggle('on', b.dataset.v === (data.settings.autoBackup || 'weekly')));

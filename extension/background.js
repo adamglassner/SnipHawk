@@ -35,6 +35,7 @@ async function injectIntoOpenTabs() {
 
 chrome.runtime.onStartup.addListener(() => { buildMenus(); updateBadge(); setupAlarms(); });
 store.onChange(debounce(buildMenus, 400));
+store.onChange(debounce(() => { writeDesktop(false).catch(() => {}); }, 3000));
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.sh_paused_until) { buildMenus(); updateBadge(); }
 });
@@ -183,6 +184,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'clips') { clipsList().then((list) => reply({ list })); return true; }
   if (msg.type === 'counter') { nextCounter(String(msg.name), msg.start).then((n) => reply({ n })); return true; }
   if (msg.type === 'pause') { setPaused(msg.minutes).then(() => reply({ ok: true })); return true; }
+  if (msg.type === 'desktopNow') { writeDesktop(true).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'backupNow') { autoBackup(true).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'checkPacks') { checkPacks(msg.folderId).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'formCaptured') { openNewSnippet(msg.body, msg.title); return; }
@@ -427,6 +429,56 @@ async function autoBackup(force) {
   info.ids = info.ids.slice(0, 8);
   await chrome.storage.local.set({ sh_backups: info });
   return { ok: true, file: `SnipHawk-backup-${stamp}.json` };
+}
+
+/* ------------------------------------------------------ SnipHawk Desktop */
+
+/** Waits until a download has finished (or failed), up to 15 seconds. */
+function downloadDone(id) {
+  return new Promise((resolve) => {
+    const stop = setTimeout(() => { chrome.downloads.onChanged.removeListener(on); resolve(false); }, 15000);
+    function on(d) {
+      if (d.id !== id || !d.state) return;
+      if (d.state.current === 'complete' || d.state.current === 'interrupted') {
+        clearTimeout(stop);
+        chrome.downloads.onChanged.removeListener(on);
+        resolve(d.state.current === 'complete');
+      }
+    }
+    chrome.downloads.onChanged.addListener(on);
+  });
+}
+
+let desktopBusy = null;
+
+/**
+ * Keeps Downloads/SnipHawk backups/SnipHawk-desktop.json up to date for SnipHawk Desktop (the Windows app),
+ * quietly: the download bubble is hidden while it saves and the file is left out of the downloads list.
+ */
+async function writeDesktop(force) {
+  while (desktopBusy) { try { await desktopBusy; } catch (e) { /* ignore */ } }
+  const data = await store.load();
+  if (!force && !data.settings.desktopSync) return { skipped: true };
+  if (!chrome.downloads) return { error: 'Downloads are not available' };
+  desktopBusy = (async () => {
+    const payload = JSON.stringify({ app: 'SnipHawk', version: chrome.runtime.getManifest().version, exported: new Date().toISOString(), forDesktop: true, ...data });
+    const url = typeof URL.createObjectURL === 'function' && typeof Blob === 'function'
+      ? URL.createObjectURL(new Blob([payload], { type: 'application/json' }))
+      : toDataUrl(payload);
+    const quiet = !!chrome.downloads.setUiOptions;
+    try { if (quiet) await chrome.downloads.setUiOptions({ enabled: false }); } catch (e) { /* not allowed here */ }
+    try {
+      const id = await chrome.downloads.download({ url, filename: 'SnipHawk backups/SnipHawk-desktop.json', conflictAction: 'overwrite', saveAs: false });
+      const ok = await downloadDone(id);
+      try { await chrome.downloads.erase({ id }); } catch (e) { /* ignore */ }
+      if (!ok) return { error: 'The file couldn\'t be saved' };
+      await chrome.storage.local.set({ sh_desktop_last: Date.now() });
+      return { ok: true };
+    } finally {
+      try { if (quiet) await chrome.downloads.setUiOptions({ enabled: true }); } catch (e) { /* ignore */ }
+    }
+  })();
+  try { return await desktopBusy; } finally { desktopBusy = null; }
 }
 
 /* --------------------------------------------------- packs you subscribe to */

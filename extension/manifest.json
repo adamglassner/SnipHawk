@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SnipHawk",
   "short_name": "SnipHawk",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Text expander with fill-in forms, smart suggestions and time-saved insights: type a short abbreviation, press Shift+Space, get the full text.",
   "author": "Bytehawk Studio",
   "homepage_url": "https://github.com/adamglassner/SnipHawk",
@@ -35,7 +35,8 @@
     "activeTab",
     "scripting",
     "alarms",
-    "downloads"
+    "downloads",
+    "downloads.ui"
   ],
   "omnibox": {
     "keyword": "sh"

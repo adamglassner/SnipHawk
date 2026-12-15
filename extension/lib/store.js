@@ -50,6 +50,7 @@
     siteFirst: true,        // the picker and suggestions show snippets for this site first
     pinHash: '',            // private snippets: a PIN (stored as a salted hash)
     pinSalt: '',
+    desktopSync: false,     // keep a copy for SnipHawk Desktop in Downloads/SnipHawk backups
   };
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
