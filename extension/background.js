@@ -180,6 +180,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
   if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
   if (msg.type === 'copied' && typeof msg.text === 'string') { rememberClip(msg.text); return; }
+  if (msg.type === 'snRecord' && Array.isArray(msg.keys) && msg.fields) { rememberRecord(msg.keys, msg.fields); return; }
+  if (msg.type === 'snField') { recordFieldFor(msg).then(reply, () => reply({ value: '', found: false })); return true; }
   if (msg.type === 'clipAt') { clipAt(msg.n).then((text) => reply({ text })); return true; }
   if (msg.type === 'clips') { clipsList().then((list) => reply({ list })); return true; }
   if (msg.type === 'counter') { nextCounter(String(msg.name), msg.start).then((n) => reply({ n })); return true; }
@@ -326,6 +328,40 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   if (chrome.search.query) chrome.search.query({ text: result, disposition: disp });
   else chrome.search.search({ query: result, disposition: disp });
 });
+
+/* ------------------------------------------ ServiceNow tickets for the email window */
+
+// While you're on a ServiceNow ticket, its fields are kept (only while the browser is open) so that
+// "⋯ → Email" can fill in [[%field(Caller|first)]] and friends: the email window doesn't show them.
+const SN_KEY = 'sh_sn_records';
+async function rememberRecord(keys, fields) {
+  const store_ = chrome.storage.session || chrome.storage.local;
+  const list = (await store_.get(SN_KEY))[SN_KEY] || [];
+  const ks = keys.map((k) => String(k).toLowerCase()).slice(0, 6);
+  const i = list.findIndex((r) => r.keys.some((k) => ks.includes(k)));
+  const old = i >= 0 ? list.splice(i, 1)[0] : { keys: [], fields: {} };
+  const rec = { keys: [...new Set([...ks, ...old.keys])].slice(0, 8), fields: { ...old.fields, ...fields }, time: Date.now() };
+  list.unshift(rec);
+  await store_.set({ [SN_KEY]: list.slice(0, 40) });
+}
+
+async function recordFieldFor(msg) {
+  const store_ = chrome.storage.session || chrome.storage.local;
+  const list = (await store_.get(SN_KEY))[SN_KEY] || [];
+  const ks = (msg.keys || []).map((k) => String(k).toLowerCase());
+  let rec = list.find((r) => r.keys.some((k) => ks.includes(k)));
+  // An email window with no ticket number or id at all: use the ticket you were just on (last 30 minutes).
+  if (!rec && msg.email && !ks.length && list[0] && Date.now() - list[0].time < 30 * 60000) rec = list[0];
+  if (!rec) return { value: '', found: false };
+  const want = String(msg.label || '');
+  const f = rec.fields;
+  let value = f[want] || '';
+  if (!value) {
+    const k = Object.keys(f).find((x) => x.startsWith(want + ' ') || x.endsWith(' ' + want));
+    if (k) value = f[k];
+  }
+  return { value, found: true };
+}
 
 /* ------------------------------------------------------- clipboard history */
 

@@ -268,7 +268,7 @@
     return {
       getSnippet: (name) => { const x = lookup(name); return x ? resolve(x) : null; },
       getClipboard,
-      getField: (label) => findFieldValue(label, el),
+      getField: (label) => fieldWithFallbacks(label, el),
       me: settings.me || {},
       holidays: settings.holidays || [],
       snBase: settings.snBase || '',
@@ -631,6 +631,151 @@
       if (hit && !fallback) fallback = hit;
     }
     return fallback ? fallback.value : '';
+  }
+
+  /* ------------------------- the ticket behind ServiceNow's email window */
+
+  // ServiceNow's "⋯ → Email" opens a separate email window that doesn't show the ticket's fields.
+  // So while you're on a ticket, SnipHawk keeps a copy of its fields (for this browser session only),
+  // and the email window uses the copy for the ticket it's about.
+
+  const NAME_LABELS = new Set(['caller', 'requested for', 'name', 'customer', 'contact', 'user', 'requester', 'requested by']);
+  const SYS_ID = /^[0-9a-f]{32}$/i;
+  const NUMBER_RE = /\b(INC|RITM|REQ|CHG|PRB|SCTASK|TASK|PTASK|CTASK|CS|HR|IMS)\d{7,10}\b/gi;
+
+  function looksLikeServiceNow() {
+    if (/service-now\.com$|servicenow|\.now\.com$/i.test(location.hostname)) return true;
+    if (settings.snBase && location.href.toLowerCase().startsWith(String(settings.snBase).toLowerCase())) return true;
+    return !!document.querySelector('input[name="sys_uniqueValue"], input[name="sysparm_sys_id"]');
+  }
+
+  const isEmailWindow = () => /email_client|email\.do|compose/i.test(location.pathname + location.search);
+
+  /** sys_ids in this page's address (and the page around it). `email` also reads the email window's sysparm_sys_id. */
+  function idsHere(email) {
+    const ids = new Set();
+    const add = (v) => { if (v && SYS_ID.test(v)) ids.add(v.toLowerCase()); };
+    const urls = [location.href];
+    try { if (window.top !== window) urls.push(window.top.location.href); } catch (e) { /* other site */ }
+    for (const u of urls) {
+      try {
+        const url = new URL(u);
+        add(url.searchParams.get('sys_id'));
+        if (email) add(url.searchParams.get('sysparm_sys_id'));
+        const uri = url.searchParams.get('uri');
+        const m = uri && uri.match(/sys_id=([0-9a-f]{32})/i);
+        if (m) add(m[1]);
+        if (!email || !/email_client/i.test(url.pathname)) (url.pathname.match(/[0-9a-f]{32}/gi) || []).forEach(add);
+      } catch (e) { /* not a URL */ }
+    }
+    const uv = document.querySelector('input[name="sys_uniqueValue"]');
+    if (uv && !email) add(uv.value);
+    if (email) { const sp = document.querySelector('input[name="sysparm_sys_id"]'); if (sp) add(sp.value); }
+    return [...ids];
+  }
+
+  /** Every labeled field on the page: { "caller": "Dan Smith", "number": "INC0012345", … }. */
+  function collectFields() {
+    const out = {};
+    let n = 0;
+    walkDeep(document.documentElement, (el) => {
+      if (n > 300) return true;
+      let label = null;
+      let c = null;
+      if (el.tagName === 'LABEL') {
+        label = el.textContent;
+        const root = el.getRootNode();
+        c = el.control || null;
+        if (!c && el.htmlFor && root.getElementById) c = root.getElementById(el.htmlFor);
+        if (!c) c = el.querySelector('input, textarea, select');
+        if ((!c || controlValue(c) == null) && el.htmlFor && root.getElementById) {
+          const ro = root.getElementById('sys_readonly.' + el.htmlFor.replace(/^sys_display\./, ''));
+          if (ro) c = ro;
+        }
+      } else if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.tagName.includes('-')) {
+        label = el.getAttribute('label') || el.getAttribute('aria-label') || el.getAttribute('data-label');
+        c = el;
+      }
+      if (!label || !c) return;
+      const key = normLabel(label);
+      if (!key || key.length > 60 || key in out) return;
+      const v = controlValue(c);
+      const t = v == null ? '' : String(v).trim();
+      if (!t || t.length > 400) return;
+      out[key] = t;
+      n++;
+    });
+    return out;
+  }
+
+  let snapTimer = null;
+  let lastSnap = '';
+  function snapshotSoon(delay = 300) {
+    if (!active || isEmailWindow() || !looksLikeServiceNow()) return;
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(snapshotRecord, delay);
+  }
+
+  function snapshotRecord() {
+    if (!alive() || isEmailWindow()) return;
+    const ids = idsHere(false);
+    const fields = collectFields();
+    const number = String(fields.number || '').toUpperCase();
+    const keys = [...ids];
+    if (/^[A-Z]{2,6}\d{7,10}$/.test(number)) keys.push(number);
+    if (!keys.length || Object.keys(fields).length < 2) return;
+    const sig = JSON.stringify([keys, fields]);
+    if (sig === lastSnap) return;
+    lastSnap = sig;
+    try { chrome.runtime.sendMessage({ type: 'snRecord', keys, fields }, () => void chrome.runtime.lastError); } catch (e) { /* gone */ }
+  }
+
+  /** Ticket ids and numbers the email window is about (its address, subject and title). */
+  function emailKeys() {
+    const keys = new Set(idsHere(true));
+    const texts = [document.title];
+    try { if (window.top !== window) texts.push(window.top.document.title); } catch (e) { /* other site */ }
+    walkDeep(document.documentElement, (el) => {
+      if (texts.length > 80) return true;
+      if (el.tagName === 'INPUT' && el.type !== 'hidden') texts.push(el.value);
+      else if (/^(H1|H2|H3)$/.test(el.tagName)) texts.push(el.textContent);
+    });
+    for (const t of texts) (String(t || '').match(NUMBER_RE) || []).forEach((x) => keys.add(x.toUpperCase()));
+    return [...keys];
+  }
+
+  function recordField(label) {
+    return new Promise((r) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'snField', label: normLabel(label), keys: emailKeys(), email: isEmailWindow() }, (res) => {
+          void chrome.runtime.lastError;
+          r(res || { value: '', found: false });
+        });
+      } catch (e) { r({ value: '', found: false }); }
+    });
+  }
+
+  /** "Dan Smith <dan.smith@…>" or "dan.smith@…" in the To box → "Dan Smith". */
+  function nameFromRecipients(fromEl) {
+    const to = findFieldValue('To', fromEl) || findFieldValue('Recipients', fromEl) || '';
+    const first = String(to).split(/[;,\n]/).map((x) => x.trim()).filter(Boolean)[0] || '';
+    const named = first.match(/^"?([^"<@]+?)"?\s*</);
+    if (named) return named[1].trim();
+    const mail = first.match(/([A-Za-z0-9._%+'-]+)@/);
+    if (!mail) return '';
+    return mail[1].split(/[._-]+/).map((w) => w.replace(/\d+/g, '')).filter((w) => w.length > 1)
+      .map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  }
+
+  /** A field on screen; in ServiceNow's email window, the field from the ticket it's for. */
+  async function fieldWithFallbacks(label, el) {
+    const here = findFieldValue(label, el);
+    if (here || !looksLikeServiceNow()) return here;
+    const rec = await recordField(label);
+    if (rec.value) return rec.value;
+    if (!rec.found && NAME_LABELS.has(normLabel(label))) return nameFromRecipients(el);
+    if (!rec.found && normLabel(label) === 'number' && isEmailWindow()) return emailKeys().find((k) => !SYS_ID.test(k)) || '';
+    return '';
   }
 
   /** The next text box after `el` in page order (for [[%tab]]), skipping hidden and read-only ones. */
@@ -1728,6 +1873,12 @@
   window.addEventListener('cut', onCopy, true);
   window.addEventListener('click', onClickCapture, true);
   window.addEventListener('submit', onSubmitCapture, true);
+  // ServiceNow: keep a copy of the ticket's fields for its email window (see snapshotRecord).
+  window.addEventListener('mousedown', () => snapshotSoon(150), true);
+  window.addEventListener('focusout', () => snapshotSoon(400), true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) snapshotSoon(0); });
+  setTimeout(() => snapshotSoon(0), 1500);
+  setTimeout(() => snapshotSoon(0), 5000);
   // Marks this page as having SnipHawk, so the page around a frame doesn't add a second copy.
   try { document.documentElement.setAttribute('data-sniphawk', version); } catch (e) { /* ignore */ }
   // Focus moving into a frame blurs this window: that's when editor frames get SnipHawk.
