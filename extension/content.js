@@ -280,7 +280,16 @@
       snPortal: settings.snPortal || 'sp',
       getRecord: () => currentRecord(el),
       getLastComment: (kind) => lastComment(kind),
-      timer: (what) => new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'timer', what }, (res) => { void chrome.runtime.lastError; r((res && res.ms) || 0); }); } catch (e) { r(0); } }),
+      timer: async (what) => {
+        const ms = await bg({ type: 'timer', what }).then((res) => (res && res.ms) || 0);
+        if (what === 'stop' && ms > 0 && settings.thCalls !== false) logCall(ms, el);
+        return ms;
+      },
+      addTask: (t) => addTicketAwareTask(t, el),
+      ticketTasks: async () => { const n = ticketNumberHere(); if (!n) return []; const r = await bg({ type: 'thAll', query: { label: n } }); return (r && r.list) || []; },
+      doneToday: async () => { const r = await bg({ type: 'thAll', query: { done: 'today' } }); return (r && r.list) || []; },
+      taskDone: () => completeTicketTasks(true),
+      checklist: (name) => makeChecklist(name, el),
       remind: (at, note) => new Promise((r) => {
         const rec = { number: ticketNumberHere(), title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })() };
         try { chrome.runtime.sendMessage({ type: 'remind', at, note, url: topUrl(), number: rec.number, title: rec.title }, () => { void chrome.runtime.lastError; r(); }); } catch (e) { r(); }
@@ -886,6 +895,94 @@
     return '';
   }
 
+  /* -------------------------------------------------------------- TaskHawk */
+
+  /** Sends a message to SnipHawk's background and waits for the answer. */
+  const bg = (msg) => new Promise((r) => { try { chrome.runtime.sendMessage(msg, (res) => { void chrome.runtime.lastError; r(res); }); } catch (e) { r(null); } });
+
+  const thProblem = (res) => {
+    if (!res || !res.error) return false;
+    flashNote(/linked|link again/i.test(res.error) ? 'Link SnipHawk with TaskHawk first: SnipHawk → Settings → TaskHawk.' : 'TaskHawk: ' + res.error, 4200);
+    return true;
+  };
+
+  /** [[%task(…)]]: a TaskHawk task, tied to the ticket on screen when there is one. */
+  async function addTicketAwareTask(t, el) {
+    const number = looksLikeServiceNow() ? ticketNumberHere() : '';
+    let title = String(t.title || 'Task').trim();
+    if (number && !title.toUpperCase().includes(number)) title = number + ': ' + title;
+    const res = await bg({ type: 'thTask', task: { title, due: t.due || null, list: t.list || '', label: number, url: number ? topUrl() : '' } });
+    if (!thProblem(res)) flashNote('Added to TaskHawk: ' + title);
+  }
+
+  /** The ticket on screen as a TaskHawk task (Alt+Shift+N, right-click, the SnipHawk bar). */
+  async function ticketToTask() {
+    if (!looksLikeServiceNow()) return false;
+    const number = ticketNumberHere();
+    if (!number) { flashNote('Open a ticket first.'); return false; }
+    const have = await bg({ type: 'thAll', query: { label: number } });
+    if (thProblem(have)) return false;
+    const open = ((have && have.list) || []).filter((x) => !x.completed);
+    if (open.length) { flashNote(`${number} is already in TaskHawk: ${open[0].title}`, 3600); return false; }
+    const fmt = settings.snSummary || '[[%field(Number)]] · [[%field(Short description)]] · [[%field(Caller/Requested for)]]';
+    const r = await core.expandBody(fmt, expandCtx(document.body || document.documentElement));
+    const title = String(r.text || number).replace(/(\s·\s)+$/, '').replace(/(\s·\s){2,}/g, ' · ').trim() || number;
+    const res = await bg({ type: 'thTask', task: { id: 'sh:ticket:' + number, title, label: number, url: topUrl() } });
+    if (thProblem(res)) return false;
+    flashNote('Added to TaskHawk: ' + title);
+    return true;
+  }
+
+  /** Ticks off this ticket's TaskHawk tasks (any app's, like TaskHawk for ServiceNow's). */
+  async function completeTicketTasks(loud) {
+    const number = ticketNumberHere();
+    if (!number) return 0;
+    const res = await bg({ type: 'thComplete', label: number });
+    if (res && res.error) { if (loud) thProblem(res); return 0; }
+    const n = (res && res.completed) || 0;
+    if (n || loud) flashNote(n ? `Ticked off ${n} TaskHawk task${n === 1 ? '' : 's'} for ${number}` : `No open TaskHawk tasks for ${number}`);
+    return n;
+  }
+
+  /** [[%timerstop]]: the call as a done task, "Called Dan Smith (6 minutes) · INC0012345". */
+  async function logCall(ms, el) {
+    const who = findFieldValue('Caller', el || document.documentElement) || findFieldValue('Requested for', el || document.documentElement) || '';
+    const number = looksLikeServiceNow() ? ticketNumberHere() : '';
+    const title = `Called ${who || 'someone'} (${core.humanDuration(ms)})` + (number ? ' · ' + number : '');
+    const res = await bg({ type: 'thTask', task: { title, completed: true, label: number, url: number ? topUrl() : '', list: settings.thList || 'SnipHawk' } });
+    if (res && res.ok) flashNote('Logged in TaskHawk: ' + title);
+  }
+
+  /**
+   * The checklist from Settings → TaskHawk as tasks for this ticket, with due dates counted from its Start date:
+   * each line is "Step | -3 business days" (or just "Step").
+   */
+  async function makeChecklist(name, el) {
+    const number = ticketNumberHere();
+    const who = findFieldValue('New hire name', el) || findFieldValue('Employee name', el) || findFieldValue('Requested for', el) || '';
+    let start = null;
+    for (const l of ['Start date', 'Start Date', 'Hire date', 'Needed by', 'Due date']) {
+      const v = findFieldValue(l, el);
+      start = v && core.parseFieldDate(v);
+      if (start) break;
+    }
+    const lines = String(settings.thChecklist || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!lines.length) { flashNote('Add your checklist in SnipHawk → Settings → TaskHawk.'); return 0; }
+    const list = (name || 'Onboarding') + (who ? ': ' + who : number ? ': ' + number : '');
+    let made = 0;
+    for (const [i, line] of lines.entries()) {
+      const [step, off = ''] = line.split('|').map((x) => x.trim());
+      let due = null;
+      if (start && off) due = core.shiftDate(start, off.replace(/^0$/, ''), settings.holidays || []).getTime();
+      else if (start) due = start.getTime();
+      const res = await bg({ type: 'thTask', task: { id: `sh:check:${number || 'x'}:${i}`, title: step, due, list, label: number, url: number ? topUrl() : '' } });
+      if (thProblem(res)) return made;
+      made++;
+    }
+    flashNote(`Added ${made} tasks to TaskHawk (${list})` + (start ? '' : ' — no start date found, so no due dates'), 4200);
+    return made;
+  }
+
   /* ---------------------------- ServiceNow email window: subject from the ticket */
 
   let subjectDone = false;
@@ -998,8 +1095,11 @@
       panel.innerHTML = (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
         + (fav.length ? '<div class="h">Favorites</div>' + fav.slice(0, 10).map(item).join('') : '')
         + (!forType.length && !fav.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
-        + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="copy">Copy ticket summary</div></div>';
+        + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="copy">Copy ticket summary</div></div>'
+        + (thLinked ? '<div class="act"><div class="btn" data-a="task">Add to TaskHawk</div>' + (/^(ritm|sctask|req)$/.test(type) ? '<div class="btn" data-a="checklist">Onboarding checklist</div>' : '<div class="btn" data-a="done">Tick off its tasks</div>') + '</div>' : '');
     };
+    let thLinked = false;
+    bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); });
     root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
     panel.addEventListener('mousedown', (e) => e.preventDefault());
     root.querySelector('.pill').addEventListener('click', (e) => {
@@ -1011,6 +1111,9 @@
       const it = e.target.closest('.it');
       const btn = e.target.closest('.btn');
       if (btn && btn.dataset.a === 'copy') { w.classList.remove('open'); copyTicketSummary(); return; }
+      if (btn && btn.dataset.a === 'task') { w.classList.remove('open'); ticketToTask(); return; }
+      if (btn && btn.dataset.a === 'done') { w.classList.remove('open'); completeTicketTasks(true); return; }
+      if (btn && btn.dataset.a === 'checklist') { w.classList.remove('open'); makeChecklist('Onboarding', document.documentElement); return; }
       const el = barTarget();
       if (btn && btn.dataset.a === 'pick') { w.classList.remove('open'); if (el) { el.focus(); openPicker(el); } else flashNote('Click in a text box first.'); return; }
       if (!it) return;
@@ -1163,15 +1266,22 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   /** Runs [[%set]], [[%click]] and [[%wait]] steps; plain text goes where the cursor is. Returns the last box used. */
+  let lastSetLabel = '';
   async function runSteps(el, steps) {
     let target = null; // a control picked by [[%set]]
     let cur = el;
     const missing = [];
     for (const st of steps) {
       if (st.type === 'text') {
-        if (target) { setControl(target, st.value); if (editableOf(target)) cur = editableOf(target); }
+        if (target) {
+          setControl(target, st.value);
+          if (editableOf(target)) cur = editableOf(target);
+          // Resolving or closing a ticket ticks off its TaskHawk tasks
+          if (settings.thAutoDone !== false && looksLikeServiceNow() && /^state\b/i.test(lastSetLabel) && /resolved|closed|complete|cancel/i.test(st.value)) completeTicketTasks(false);
+        }
         else { cur.focus(); insertText(cur, st.value); if (isField(cur)) notifyChanged(cur); }
       } else if (st.type === 'set') {
+        lastSetLabel = st.value;
         let c = innerControl(findControl(st.value, cur));
         // [[%set(Resolution code/Close code)]] tries each name.
         if (!c && st.value.includes('/')) for (const part of st.value.split('/').map((x) => x.trim()).filter(Boolean)) { c = innerControl(findControl(part, cur)); if (c) break; }
@@ -1480,6 +1590,13 @@
     let sel = 0;
     const preview = (s) => (s.private ? '••••••' : core.humanize(s.body, lookupFn).slice(0, 90));
     const snipItem = (s) => ({ kind: 'snip', s, html: `<div class="tx"><div>${s.color ? `<span class="dot" style="background:${escHtml(s.color)}"></span>` : ''}<span class="ab">${escHtml(s.name)}</span>${s.favorite ? '<span class="tag">★</span>' : ''}${s.html || s.markdown ? '<span class="tag">Formatted</span>' : ''}</div><div class="pv">${escHtml(preview(s))}</div></div>` });
+    let dueTasks = null;
+    if (settings.thPicker !== false) {
+      bg({ type: 'thAll', query: { due: 'today' } }).then((r) => {
+        dueTasks = (r && !r.error && r.list) || [];
+        try { if (dueTasks.length && !input.value.trim()) render(); } catch (e) { /* picker closed */ }
+      });
+    }
     const COMMANDS = [
       ['New snippet', () => report('formCaptured', { body: '', title: '' })],
       ['Save this form as a snippet', () => { const body = captureForm(); report('formCaptured', { body, title: '' }); }],
@@ -1489,6 +1606,9 @@
       ['Open SnipHawk', () => report('openOptions', {})],
       ['Open Insights', () => report('openOptions', { hash: '#insights' })],
       ['Copy ticket summary (ServiceNow)', () => copyTicketSummary()],
+      ['Add this ticket to TaskHawk', () => ticketToTask()],
+      ['Tick off this ticket\'s TaskHawk tasks', () => completeTicketTasks(true)],
+      ['Make the onboarding checklist in TaskHawk', () => makeChecklist('Onboarding', el)],
       ['Start the call timer', () => { try { chrome.runtime.sendMessage({ type: 'timer', what: 'start' }, () => { void chrome.runtime.lastError; flashNote('Call timer started'); }); } catch (e) { /* gone */ } }],
     ];
     const render = () => {
@@ -1519,6 +1639,8 @@
         const recent = activeSnippets.filter((s) => !shown.has(s.id) && uses[s.id]).sort((a, b) => uses[b.id].last - uses[a.id].last).slice(0, 5);
         recent.forEach((s) => shown.add(s.id));
         const rest = activeSnippets.filter((s) => !shown.has(s.id)).sort((a, b) => a.name.localeCompare(b.name));
+        const due = (dueTasks || []).slice(0, 6).map((t) => ({ kind: 'cmd', fn: () => { if (t.url) report('openUrl', { url: t.url }); }, html: `<span class="big" style="font-size:12px;color:${c.text3}">${t.due_date && t.due_date < core.formatDate(new Date(), 'YYYY-MM-DD') ? '!' : '•'}</span><div class="tx"><div class="pv" style="color:${c.text}">${escHtml(t.title)}</div></div>` }));
+        sections.push(['Due today in TaskHawk', due]);
         sections.push(['For this ' + (tType ? tType.toUpperCase() : 'ticket'), typed.map(snipItem)], ['Favorites', fav.map(snipItem)], ['For this site', site.map(snipItem)], ['Recent', recent.map(snipItem)], ['All snippets', rest.slice(0, 60).map(snipItem)]);
       } else {
         const hits = activeSnippets
@@ -2195,6 +2317,10 @@
         const snip = snippets.find((s) => s.id === msg.id);
         if (!el || !snip) { reply({ ok: false }); return; }
         insertSnippet(el, snip, 0, 'menu').then(() => reply({ ok: true }), () => reply({ ok: false }));
+        return true;
+      }
+      if (msg && msg.type === 'ticketTask') {
+        ticketToTask().then((ok) => reply({ ok }), () => reply({ ok: false }));
         return true;
       }
       if (msg && msg.type === 'copyTicket') {

@@ -56,6 +56,12 @@
     snSubjectFormat: '[[%field(Number)]] – [[%field(Short description)]]',
     snSummary: '[[%field(Number)]] · [[%field(Short description)]] · [[%field(Caller/Requested for)]]',
     snBar: true,            // the SnipHawk bar on ServiceNow tickets
+    thList: 'SnipHawk',     // TaskHawk list for tasks SnipHawk adds
+    thReminders: true,      // [[%remind]] also adds a TaskHawk task
+    thCalls: true,          // [[%timerstop]] logs the call as a done TaskHawk task
+    thAutoDone: true,       // resolving a ticket with SnipHawk ticks off its TaskHawk tasks
+    thPicker: true,         // TaskHawk tasks due today in the picker
+    thChecklist: 'Order laptop | -10 business days\nImage laptop | -5 business days\nShip laptop | -3 business days\nCreate accounts | -2 business days\nSend welcome email | -1 business day\nFirst-day check-in | 0',
   };
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);

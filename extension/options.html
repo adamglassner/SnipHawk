@@ -209,6 +209,38 @@
           </div>
 
           <div class="card">
+            <h2><span data-icon="check"></span>TaskHawk</h2>
+            <div class="row">
+              <div><b>Link with TaskHawk</b><small id="th-status">Checking…</small></div>
+              <div class="inline"><button class="btn sm primary" id="th-link">Link with TaskHawk</button><button class="btn sm ghost" id="th-unlink" hidden>Unlink</button></div>
+            </div>
+            <div class="row">
+              <div><b>List for SnipHawk's tasks</b><small>Tasks SnipHawk adds go here (made if it doesn't exist). <code>[[%task(…|…|List)]]</code> can pick another.</small></div>
+              <input class="input narrow" id="th-list" placeholder="SnipHawk" style="width:200px">
+            </div>
+            <div class="row">
+              <div><b>Reminders become tasks</b><small><code>[[%remind(…)]]</code> also adds a TaskHawk task, due then, with a reminder, so it's on your phone too.</small></div>
+              <label class="switch"><input type="checkbox" id="th-reminders"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Log calls</b><small>When <code>[[%timerstop]]</code> runs, a done task like "Called Dan Smith (6 minutes) · INC0012345" goes in.</small></div>
+              <label class="switch"><input type="checkbox" id="th-calls"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Tick off tasks when I resolve</b><small>A snippet that sets State to Resolved or Closed also ticks off that ticket's TaskHawk tasks (yours and TaskHawk for ServiceNow's).</small></div>
+              <label class="switch"><input type="checkbox" id="th-autodone"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Due today in the picker</b><small>The snippet picker lists TaskHawk tasks due today; pick one to open its ticket.</small></div>
+              <label class="switch"><input type="checkbox" id="th-picker"><span class="track"></span></label>
+            </div>
+            <div class="row col">
+              <div><b>Onboarding checklist</b><small>One step per line, with when it's due from the request's Start date: <code>Ship laptop | -3 business days</code>. Made from a RITM or SCTASK with the SnipHawk bar, the picker (&gt; commands), or <code>[[%checklist(Onboarding)]]</code>.</small></div>
+              <textarea class="input" id="th-checklist" rows="6" style="font-family: ui-monospace, Consolas, monospace; font-size: 12.5px"></textarea>
+            </div>
+          </div>
+
+          <div class="card">
             <h2><span data-icon="link"></span>ServiceNow</h2>
             <div class="row">
               <div><b>Your ServiceNow address</b><small>For ticket links, like <code>yourcompany.service-now.com</code>. Nothing is sent there; it's only used to build links.</small></div>

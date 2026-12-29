@@ -752,7 +752,7 @@
    * embedded snippets. Each: { type: input|paragraph|choice|check, label, key, options, def }.
    */
   function parseForm(body, getSnippet, depth = 0, acc = new Map()) {
-    const re = /\[\[(.*?)\]\]/gs;
+    const re = /\[\[((?:\[\[(?:(?!\]\]).)*?\]\]|(?!\]\]).)*?)\]\]/gs; // one level of [[…]] inside, for [[%task(…)]] and [[%remind(…)]]
     let m;
     while ((m = re.exec(String(body || '')))) {
       const inner = macroText(m[1]).trim();
@@ -901,7 +901,7 @@
 
     body = processBlocks(body, ctx, html);
     const parts = [];
-    const re = /\[\[(.*?)\]\]/gs;
+    const re = /\[\[((?:\[\[(?:(?!\]\]).)*?\]\]|(?!\]\]).)*?)\]\]/gs; // one level of [[…]] inside, for [[%task(…)]] and [[%remind(…)]]
     let last = 0;
     let m;
     while ((m = re.exec(body))) {
@@ -1047,11 +1047,52 @@
       // Follow-up reminder: [[%remind(4 hours)]], [[%remind(3 business days|Call Dan back)]]. Puts nothing in the text.
       const rm = inner.match(/^%remind\((.*)\)$/is);
       if (rm) {
-        const [when, note] = splitOnce(rm[1], '|');
+        const [when, ...noteParts] = splitTop(rm[1], '|');
+        const note0 = noteParts.join('|');
+        const note = String(note0 || '').includes('[[') ? (await expandBody(note0, { ...ctx, html: false }, depth + 1)).text : note0;
         const at = resolveDate(now, /^\s*(in\s|[+-])/i.test(when) ? when : 'in ' + when, ctx).date;
         if (ctx.remind && !ctx.previewAll) { try { await ctx.remind(at.getTime(), (note || '').trim()); } catch (e) { /* ignore */ } }
         return { text: '' };
       }
+      // TaskHawk: [[%task(Call Dan back|tomorrow 9am|List)]] adds a task (puts nothing in the text).
+      const tk = inner.match(/^%task\((.*)\)$/is);
+      if (tk) {
+        const sub = async (x) => (String(x).includes('[[') ? (await expandBody(x, { ...ctx, html: false }, depth + 1)).text : x);
+        const [title0, when = '', list = ''] = splitTop(tk[1], '|');
+        const title = await sub(title0);
+        const at = when && when.trim() ? resolveDate(now, /^\s*(in\s|[+-]|from\s)/i.test(when) || /\b(today|tomorrow|next|last|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(when) ? when : 'in ' + when, ctx).date.getTime() : null;
+        if (ctx.addTask && !ctx.previewAll) { try { await ctx.addTask({ title: title.trim(), due: at, list: (list || '').trim() }); } catch (e) { /* ignore */ } }
+        return { text: '' };
+      }
+      // [[%tasks]] this ticket's TaskHawk tasks (✓ done, ☐ open); (done), (open); |inline for one line.
+      const tks = inner.match(/^%tasks(?:\((.*?)\))?(?:\|(.*))?$/is);
+      if (tks) {
+        const opts = ((tks[1] || '') + '|' + (tks[2] || '')).split('|').map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const which = opts.find((o) => o === 'done' || o === 'open') || 'all';
+        let list = [];
+        if (ctx.ticketTasks) { try { list = await ctx.ticketTasks() || []; } catch (e) { list = []; } }
+        else if (ctx.formPreview) return { html: ctx.formPreview('TaskHawk tasks', 'input', []), text: '' };
+        list = list.filter((t) => which === 'all' || (which === 'done' ? t.completed : !t.completed));
+        const strip = (t) => String(t.title || '').replace(/^[A-Z]{2,6}\d{5,}\s*[:·-]\s*/, '');
+        const lines = list.map((t) => (which === 'all' ? (t.completed ? '✓ ' : '☐ ') : '') + strip(t));
+        return { text: opts.includes('inline') ? lines.join(', ') : lines.join('\n') };
+      }
+      // [[%donetoday]] what you ticked off in TaskHawk today; [[%donetoday(ServiceNow)]] from one list.
+      const dt = inner.match(/^%donetoday(?:\((.*?)\))?(?:\|(.*))?$/is);
+      if (dt) {
+        let list = [];
+        if (ctx.doneToday) { try { list = await ctx.doneToday() || []; } catch (e) { list = []; } }
+        else if (ctx.formPreview) return { html: ctx.formPreview('Done today', 'input', []), text: '' };
+        const only = (dt[1] || '').trim().toLowerCase();
+        if (only) list = list.filter((t) => String(t.list || '').toLowerCase() === only);
+        const inline = /inline/i.test(dt[2] || '');
+        const lines = list.map((t) => (inline ? '' : '- ') + t.title);
+        return { text: inline ? lines.join(', ') : lines.join('\n') };
+      }
+      // [[%taskdone]] ticks off this ticket's TaskHawk tasks. [[%checklist(Onboarding)]] adds your checklist's tasks.
+      if (/^%taskdone$/i.test(inner)) { if (ctx.taskDone && !ctx.previewAll) { try { await ctx.taskDone(); } catch (e) { /* ignore */ } } return { text: '' }; }
+      const cl = inner.match(/^%checklist(?:\((.*)\))?$/is);
+      if (cl) { if (ctx.checklist && !ctx.previewAll) { try { await ctx.checklist((cl[1] || '').trim()); } catch (e) { /* ignore */ } } return { text: '' }; }
       const tl = inner.match(/^%ticketlink\((.*)\)$/is);
       if (tl) {
         const key = tl[1].trim().toLowerCase();
@@ -1165,7 +1206,7 @@
   /** Snippet text for lists and menus: dates shown as they'd come out now, other macros in plain words. */
   function humanize(body, getSnippet, depth = 0) {
     const firstPick = String(body).replace(BLOCK_PICK, (m, inner) => inner.split(/\[\[\s*%or\s*\]\]/i)[0]);
-    return firstPick.replace(/\[\[(.*?)\]\]/gs, (raw, inner) => {
+    return firstPick.replace(/\[\[((?:\[\[(?:(?!\]\]).)*?\]\]|(?!\]\]).)*?)\]\]/gs, (raw, inner) => {
       const t = inner.trim();
       const d = t.match(/^%d\((.*)\)$/s);
       if (d) { const [fmt, off] = splitOnce(d[1], '|'); const r = resolveDate(new Date(), off, {}); return formatDate(r.date, fmt || 'MMMM D, YYYY', r.opts); }
@@ -1180,6 +1221,9 @@
       if (th) return '(tracking link)';
       if (/^%ticketlink\(/i.test(t)) return '(ticket link)';
       if (/^%lastcomment/i.test(t)) return '(last reply)';
+      if (/^%task\(|^%taskdone$|^%checklist/i.test(t)) return '';
+      if (/^%tasks/i.test(t)) return '(TaskHawk tasks)';
+      if (/^%donetoday/i.test(t)) return '(done today)';
       if (/^%portallink/i.test(t)) return '(portal link)';
       if (/^%kb\(/i.test(t)) return '(article link)';
       if (/^%timerstart/i.test(t) || /^%remind\(/i.test(t)) return '';
@@ -1209,6 +1253,22 @@
       if (/^%(pick|or|endpick|else|endif)$/i.test(t) || /^%if\(/i.test(t)) return '';
       return raw;
     }).replace(/\s+/g, ' ').trim();
+  }
+
+  /** Splits on sep, but not inside [[…]] codes: "a [[%field(X|first)]]|b" → ["a [[%field(X|first)]]", "b"]. */
+  function splitTop(s, sep) {
+    const out = [];
+    let depth = 0;
+    let cur = '';
+    const t = String(s);
+    for (let i = 0; i < t.length; i++) {
+      if (t.startsWith('[[', i)) { depth++; cur += '[['; i++; continue; }
+      if (t.startsWith(']]', i) && depth > 0) { depth--; cur += ']]'; i++; continue; }
+      if (t[i] === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+      cur += t[i];
+    }
+    out.push(cur);
+    return out;
   }
 
   function splitOnce(s, sep) {

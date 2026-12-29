@@ -488,6 +488,7 @@
     { icon: 'help', label: 'Article link', insert: 'kb', tip: 'A link to a knowledge article, like KB0012345 (ServiceNow)', more: true },
     { icon: 'alarm', label: 'Reminder', insert: 'remind', tip: 'Reminds you to follow up later, with a notification that opens the ticket', more: true },
     { icon: 'clock', label: 'Call timer', insert: 'timer', tip: 'Starts a timer, or puts in how long the call has been', more: true },
+    { icon: 'check', label: 'TaskHawk', insert: 'taskhawk', tip: 'Add a task, list this ticket\'s tasks or what\'s done today, tick them off, or make a checklist', more: true },
     { icon: 'clipboard', label: 'An earlier copy', insert: 'clipn', tip: 'Something you copied before the last thing ([[%p2]] is the one before)', more: true },
   ];
 
@@ -1381,6 +1382,27 @@
       target.insert(`[[%remind(${when}${note ? '|' + note : ''})]]`);
       return;
     }
+    if (tool.insert === 'taskhawk') {
+      const what = await ui.listDialog({ title: 'TaskHawk', icon: 'check', message: 'Link SnipHawk with TaskHawk first in Settings → TaskHawk.',
+        items: [
+          { label: 'Add a task', sub: 'Like "Call Dan back", due when you say. Puts nothing in the text', value: 'task' },
+          { label: 'This ticket\'s tasks', sub: '✓ done and ☐ open, one per line', value: '[[%tasks]]' },
+          { label: 'This ticket\'s finished tasks', value: '[[%tasks(done)]]' },
+          { label: 'What I finished today', sub: 'From all your TaskHawk lists', value: '[[%donetoday]]' },
+          { label: 'Tick off this ticket\'s tasks', value: '[[%taskdone]]' },
+          { label: 'Make the onboarding checklist', sub: 'The steps in Settings → TaskHawk', value: '[[%checklist(Onboarding)]]' },
+        ] });
+      if (!what) return;
+      if (what !== 'task') { target.insert(what); return; }
+      const title = await dialog({ title: 'Add a task', icon: 'check', okText: 'Next', message: 'What should the task say? Snippet codes work here, like [[%field(Number)]].',
+        input: { label: 'Task', value: 'Follow up with [[%field(Caller/Requested for|first)]]', validate: (v) => (!v ? 'Type the task.' : null) } });
+      if (!title) return;
+      const when = await dialog({ title: 'Due when?', icon: 'check', okText: 'Insert', message: 'Like tomorrow, 2 days, 3 business days, next friday. Leave it empty for no due date.',
+        input: { label: 'When', value: 'tomorrow', validate: () => null } });
+      if (when == null) return;
+      target.insert(`[[%task(${title}${when ? '|' + when : ''})]]`);
+      return;
+    }
     if (tool.insert === 'timer') {
       const what = await ui.listDialog({ title: 'Call timer', icon: 'clock', message: 'Start the timer when the call starts (in one snippet), and put the length in when it ends (in another).',
         items: [
@@ -1948,6 +1970,24 @@
       if (e.target.checked) saveDesktopNow(false);
     });
     $('#desktop-now').addEventListener('click', () => saveDesktopNow(true));
+    $('#th-link').addEventListener('click', async () => {
+      $('#th-status').textContent = 'Choose Allow in TaskHawk…';
+      const r = await new Promise((res) => chrome.runtime.sendMessage({ type: 'thLink' }, (x) => { void chrome.runtime.lastError; res(x); }));
+      renderTaskHawk(r);
+      if (r && r.state === 'linked') toast('Linked with TaskHawk');
+      else if (r && r.message) toast(r.message, 'error');
+    });
+    $('#th-unlink').addEventListener('click', async () => {
+      await new Promise((res) => chrome.runtime.sendMessage({ type: 'thUnlink' }, () => { void chrome.runtime.lastError; res(); }));
+      renderTaskHawk();
+      toast('Unlinked. You can also remove SnipHawk in TaskHawk › Settings › Linked apps.');
+    });
+    $('#th-list').addEventListener('change', (e) => { data.settings.thList = e.target.value.trim() || 'SnipHawk'; e.target.value = data.settings.thList; flush(); });
+    flag('#th-reminders', 'thReminders');
+    flag('#th-calls', 'thCalls');
+    flag('#th-autodone', 'thAutoDone');
+    flag('#th-picker', 'thPicker');
+    $('#th-checklist').addEventListener('change', (e) => { data.settings.thChecklist = e.target.value.replace(/\r/g, '').trim(); flush(); });
     $('#set-snportal').addEventListener('change', (e) => {
       data.settings.snPortal = e.target.value.trim().replace(/^\/+|\/+$/g, '') || 'sp';
       e.target.value = data.settings.snPortal;
@@ -2127,6 +2167,13 @@
     $('#set-ticketlinks').checked = st.ticketLinks !== false;
     if (document.activeElement !== $('#set-snbase')) $('#set-snbase').value = st.snBase || '';
     if (document.activeElement !== $('#set-snportal')) $('#set-snportal').value = st.snPortal || 'sp';
+    if (document.activeElement !== $('#th-list')) $('#th-list').value = st.thList || 'SnipHawk';
+    $('#th-reminders').checked = st.thReminders !== false;
+    $('#th-calls').checked = st.thCalls !== false;
+    $('#th-autodone').checked = st.thAutoDone !== false;
+    $('#th-picker').checked = st.thPicker !== false;
+    if (document.activeElement !== $('#th-checklist')) $('#th-checklist').value = st.thChecklist || '';
+    renderTaskHawk();
     $('#set-snbar').checked = st.snBar !== false;
     $('#set-snsubject').checked = st.snSubject !== false;
     if (document.activeElement !== $('#set-snsubjectfmt')) $('#set-snsubjectfmt').value = st.snSubjectFormat || '';
@@ -2468,6 +2515,15 @@
       ['[[%timerstop]]', 'How long, and stops the timer', '6 minutes'],
       ['[[%timer(mm:ss)]]', 'As minutes:seconds. Also (h:mm:ss) and (minutes)', '06:12'],
     ]],
+    ['TaskHawk', 'check', [
+      ['[[%task(Call Dan back|tomorrow 9am)]]', 'Adds a TaskHawk task, due then (tied to the ticket on screen). Add |List for another list. Puts nothing in the text', ''],
+      ['[[%tasks]]', 'This ticket\'s TaskHawk tasks, ✓ done and ☐ open. Also (done), (open), and |inline for one line', '✓ Ordered laptop\n☐ Ship laptop'],
+      ['[[%donetoday]]', 'What you ticked off in TaskHawk today. [[%donetoday(ServiceNow)]] for one list', '- INC0012345: Printer jam'],
+      ['[[%taskdone]]', 'Ticks off this ticket\'s TaskHawk tasks', ''],
+      ['[[%checklist(Onboarding)]]', 'Adds your onboarding checklist (Settings → TaskHawk) as tasks, due dates from the Start date', ''],
+      ['[[%remind(…)]]  [[%timerstop]]', 'Reminders become TaskHawk tasks, and stopped call timers are logged as done tasks (Settings → TaskHawk)', ''],
+      ['Alt+Shift+N', 'Adds the ticket on screen to TaskHawk (also on the SnipHawk bar and right-click)', ''],
+    ]],
     ['Numbers, links and extras', 'calc', [
       ['[[ 15% of 600 =]]', 'Math, worked out when it expands', '90'],
       ['[[5 GB in MB =]]', 'Unit conversions: data, length, weight, time, volume, speed, temperature', '5120 MB'],
@@ -2645,6 +2701,21 @@
   }
 
   /* ------------------------------------------------------- backups and subs */
+
+  async function renderTaskHawk(known) {
+    const r = known || await new Promise((res) => chrome.runtime.sendMessage({ type: 'thStatus' }, (x) => { void chrome.runtime.lastError; res(x); }));
+    const el = $('#th-status');
+    if (!el) return;
+    const st = (r && r.state) || 'error';
+    el.textContent = st === 'linked' ? `Linked with TaskHawk ${r.version || ''}${r.seeAll ? '' : ' (link again so SnipHawk can see your tasks)'}`.replace(/\s+\(/, ' (')
+      : st === 'not-linked' ? 'TaskHawk is running. Click Link, then choose Allow in TaskHawk.'
+      : st === 'no-taskhawk' ? 'TaskHawk isn\'t running on this PC. Open TaskHawk (1.5 or newer), then click Link.'
+      : st === 'refused' ? 'TaskHawk didn\'t allow it. Click Link to ask again.'
+      : (r && r.message) || 'Couldn\'t reach TaskHawk.';
+    $('#th-link').textContent = st === 'linked' ? 'Link again' : 'Link with TaskHawk';
+    $('#th-link').classList.toggle('primary', st !== 'linked');
+    $('#th-unlink').hidden = st !== 'linked';
+  }
 
   async function renderDesktopInfo() {
     const t = (await chrome.storage.local.get('sh_desktop_last')).sh_desktop_last;
@@ -2853,13 +2924,16 @@
       ['snpw', '[[%set(Short description)]]Password reset\n[[%set(Description)]][[%field(Caller/Requested for)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
       ['sn3', 'Hi [[%field(Caller/Requested for|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 business days, on [[%d(dddd, MMMM D|+3 business days)]]. Reply any time before then if you still need help.\n\nThanks,\n[[%me(name)]]'],
       ['snreply', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nThanks for getting back to me. You said:\n[[%lastcomment|quote]]\n\n[[%c]]\n\nThanks,\n[[%me(name)]]', ['email']],
-      ['snresolveall', '[[%set(State)]]Resolved[[%set(Resolution code/Close code)]][[%choice(Resolution code|Solved (Permanently)|Solved (Work Around)|Solved Remotely (Permanently)|Not Solved (Not Reproducible))]][[%set(Resolution notes/Close notes)]][[%paragraph(What was done)]][[%set(Additional comments/Comments)]]Hi [[%field(Caller|first)]], this is resolved: [[%paragraph(What was done)]] If it comes back, just reply and the ticket will reopen.', ['incident']],
+      ['snresolveall', '[[%taskdone]][[%set(State)]]Resolved[[%set(Resolution code/Close code)]][[%choice(Resolution code|Solved (Permanently)|Solved (Work Around)|Solved Remotely (Permanently)|Not Solved (Not Reproducible))]][[%set(Resolution notes/Close notes)]][[%paragraph(What was done)]][[%set(Additional comments/Comments)]]Hi [[%field(Caller|first)]], this is resolved: [[%paragraph(What was done)]] If it comes back, just reply and the ticket will reopen.', ['incident']],
       ['snboth', '[[%set(Work notes)]][[%paragraph(Work note)]][[%set(Additional comments/Comments)]]Hi [[%field(Caller/Requested for|first)]], [[%paragraph(Update for the customer)]]'],
       ['snkb', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nThis article walks through it step by step: [[%kb(Article number|portal)]]\n\nLet me know if you get stuck.\n\nThanks,\n[[%me(name)]]', ['email']],
       ['snstatus', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nYou can see the status of [[%field(Number)]] any time here: [[%portallink]]\n\nThanks,\n[[%me(name)]]', ['email']],
       ['snwait', '[[%remind(3 business days|No reply yet on [[%field(Number)]])]]Hi [[%field(Caller/Requested for|first)]], I\'ve sent you a question about [[%field(Number)]]. Please reply when you can; I\'ll check back on [[%d(dddd|+3 business days)]].'],
       ['sncallstart', '[[%timerstart]][[%d(M/D/YYYY h:mm A)]] – Calling [[%field(Caller/Requested for)]]'],
       ['sncallend', 'Spoke with [[%field(Caller/Requested for)]] for [[%timerstop]]: %summary%'],
+      ['snprogress', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nHere\'s where [[%field(Number)]] stands:\n[[%tasks]]\n\nThanks,\n[[%me(name)]]', ['email']],
+      ['sneod', 'Done today:\n[[%donetoday]]'],
+      ['sntask', '[[%task(Follow up with [[%field(Caller/Requested for|first)]]|2 business days)]]I\'ll follow up on [[%d(dddd|+2 business days)]].'],
       ['snp1', '[[%if(field:Priority=1)]]This is a priority 1 ticket, so I\'m working on it now and will update you every hour.[[%else]]I\'m working on it and will update you by [[%d(h:mm A|+4 hours)]].[[%endif]]', ['incident']],
     ] },
     snonboard: { name: 'ServiceNow onboarding', icon: 'user', blurb: 'New-hire RITMs and SCTASKs: start date, manager, location and shipping, read from the request', list: [
@@ -2993,6 +3067,7 @@
           ${row('[[%if(field:Priority=1)]]…[[%endif]]', 'Only when a field matches; <code>[[%if(ticket=RITM)]]</code> for a ticket type')}
           ${row('[[%remind(3 business days)]]  [[%timerstop]]', 'A follow-up reminder, and the call timer')}
           ${row('Alt+Shift+K', 'Copies "INC0012345 · Printer jam · Dan Smith" for Teams. Tag snippets incident, ritm or sctask to see them first on those tickets')}
+          ${row('Alt+Shift+N  [[%task(…)]]  [[%tasks]]', 'With TaskHawk linked (Settings → TaskHawk): the ticket as a task, tasks from snippets, and the ticket\'s tasks in a reply')}
           ${row('[[%tab]]', 'Jumps to the next text box and keeps typing there, to fill several fields at once (for example Short description, then Description). Use the <b>Next field</b> button.')}
           ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
         </table>

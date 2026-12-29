@@ -83,6 +83,24 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.6: TaskHawk
+
+Link SnipHawk with [TaskHawk](https://github.com/adamglassner/taskflare) (1.5 or newer) in **Settings → TaskHawk**. TaskHawk asks you to allow it, and to let SnipHawk see your tasks. Everything stays on your PC.
+
+| Feature | What it does |
+|---|---|
+| **Ticket to task** | Alt+Shift+N, right-click, or the SnipHawk bar adds the ticket on screen to TaskHawk (it checks first that it isn't there already). |
+| **Tasks from snippets** | `[[%task(Call Dan back|tomorrow 9am)]]` adds a task while the snippet goes in, tied to the ticket. Codes work inside: `[[%task(Follow up with [[%field(Caller|first)]]|2 business days)]]`. |
+| **Reminders become tasks** | `[[%remind(…)]]` also adds a TaskHawk task, due then, with a reminder. |
+| **Onboarding checklists** | On a new-hire RITM or SCTASK, one click (or `[[%checklist(Onboarding)]]`) makes your checklist as tasks, due dates counted back from the Start date. Edit the steps in Settings → TaskHawk. |
+| **Calls logged** | `[[%timerstop]]` adds a done task like "Called Dan Smith (6 minutes) · INC0012345". |
+| **Ticket progress** | `[[%tasks]]` puts in the ticket's tasks (✓ done, ☐ open), `[[%tasks(done)]]` just the finished ones. |
+| **End-of-day summary** | `[[%donetoday]]` lists what you ticked off in TaskHawk today. |
+| **Due today in the picker** | The snippet picker lists TaskHawk tasks due today; pick one to open its ticket. |
+| **Close the loop** | A snippet that sets State to Resolved or Closed ticks off the ticket's TaskHawk tasks (also `[[%taskdone]]`). |
+| **Ticket status and SLA due dates** | With TaskHawk for ServiceNow 1.5, tasks show the ticket's state ("INC0012345 · In Progress") and take their due date from the SLA. |
+| **Snippets in TaskHawk** | SnipHawk Desktop expands your snippets in TaskHawk's own task names and notes. |
+
 ### SnipHawk Desktop
 
 [SnipHawk Desktop](https://github.com/adamglassner/SnipHawkDesktop) puts these same snippets into every Windows app (Outlook, Teams, Word, Notepad…). In SnipHawk's **Settings**, turn on **Keep SnipHawk Desktop up to date**: SnipHawk then saves a copy to `Downloads/SnipHawk backups/SnipHawk-desktop.json` whenever you change a snippet, and SnipHawk Desktop picks it up within a few seconds.

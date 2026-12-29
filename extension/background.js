@@ -207,6 +207,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     readClipboard().then((text) => reply({ text }));
     return true;
   }
+  if (msg.type === 'openUrl' && /^https?:\/\//i.test(String(msg.url || ''))) { chrome.tabs.create({ url: msg.url }); return; }
+  if (msg.type === 'thStatus') { thStatus().then(reply, (e) => reply({ state: 'error', message: String(e.message || e) })); return true; }
+  if (msg.type === 'thLink') { thLink().then(reply, (e) => reply({ state: 'error', message: String(e.message || e) })); return true; }
+  if (msg.type === 'thUnlink') { chrome.storage.local.remove('sh_taskhawk').then(() => reply({ ok: true })); return true; }
+  if (msg.type === 'thTask') { thAddTask(msg.task || {}).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
+  if (msg.type === 'thAll') { thAll(msg.query || {}).then(reply, (e) => reply({ error: String(e.message || e), list: [] })); return true; }
+  if (msg.type === 'thComplete') { thComplete(String(msg.label || '')).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'openOptions') {
     const url = chrome.runtime.getURL('options.html' + (msg.hash || ''));
     chrome.tabs.create({ url });
@@ -259,6 +266,7 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'add-selection', title: 'SnipHawk: save "%s" as a snippet', contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'text-tools', title: 'SnipHawk: text tools (change case, tidy, bullets…)', contexts: ['selection', 'editable'] });
   chrome.contextMenus.create({ id: 'save-form', title: 'SnipHawk: save this form as a snippet', contexts: ['page', 'editable', 'frame'] });
+  chrome.contextMenus.create({ id: 'ticket-task', title: 'SnipHawk: add this ticket to TaskHawk', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'copy-ticket', title: 'SnipHawk: copy ticket summary', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'pause', title: (await isPaused()) ? 'SnipHawk: turn back on' : 'SnipHawk: pause for an hour', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'block-site', title: 'SnipHawk: turn off on this site', contexts: ['page', 'frame'] });
@@ -266,6 +274,7 @@ async function doBuildMenus() {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
+  if (id === 'ticket-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'copy-ticket' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyTicket' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id.startsWith('snip:')) {
     if (!tab) return;
@@ -378,6 +387,124 @@ async function recordFieldFor(msg) {
   return { value, found: true };
 }
 
+/* --------------------------------------------------------------- TaskHawk */
+
+// TaskHawk (the to-do app) on this PC: its linked-apps server listens on localhost (port 47812 or one of the next
+// few). SnipHawk links once (TaskHawk asks you to allow it, and to let SnipHawk see your tasks), then can add tasks,
+// read a ticket's tasks and tick them off. Nothing leaves your PC.
+const TH_PORTS = [47812, 47813, 47814, 47815, 47816, 47817, 47818, 47819];
+
+async function thSaved() { return (await chrome.storage.local.get('sh_taskhawk')).sh_taskhawk || {}; }
+
+async function thFind(prefer) {
+  const ports = prefer ? [prefer, ...TH_PORTS.filter((p) => p !== prefer)] : TH_PORTS;
+  const saved = await thSaved();
+  for (const port of ports) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 1200);
+      const res = await fetch(`http://127.0.0.1:${port}/link/hello`, { signal: ctl.signal, headers: saved.token ? { Authorization: 'Bearer ' + saved.token } : {} });
+      clearTimeout(t);
+      if (res.ok) {
+        const hello = await res.json();
+        if (hello.app === 'TaskHawk') return { port, hello };
+      }
+    } catch (e) { /* next port */ }
+  }
+  return null;
+}
+
+async function thCall(method, path, body) {
+  const saved = await thSaved();
+  if (!saved.token) throw Object.assign(new Error('SnipHawk isn\'t linked with TaskHawk yet (Settings → TaskHawk).'), { code: 'not-linked' });
+  let found = saved.port ? { port: saved.port } : await thFind();
+  const go = async (port) => fetch(`http://127.0.0.1:${port}/link/${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + saved.token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let res;
+  try { res = await go(found.port); } catch (e) {
+    found = await thFind();
+    if (!found) throw Object.assign(new Error('TaskHawk isn\'t running on this PC.'), { code: 'no-taskhawk' });
+    await chrome.storage.local.set({ sh_taskhawk: { ...saved, port: found.port } });
+    res = await go(found.port);
+  }
+  let json = null;
+  try { json = await res.json(); } catch (e) { json = null; }
+  if (res.status === 401) throw Object.assign(new Error('TaskHawk doesn\'t know SnipHawk any more. Link again in Settings → TaskHawk.'), { code: 'not-linked' });
+  return { status: res.status, body: json };
+}
+
+async function thStatus() {
+  const saved = await thSaved();
+  const found = await thFind(saved.port);
+  if (!found) return { state: 'no-taskhawk', message: 'TaskHawk isn\'t running on this PC.' };
+  if (found.hello.linking === false) return { state: 'off', message: 'Linking is turned off in TaskHawk › Settings › Linked apps.' };
+  if (!saved.token || !found.hello.paired) return { state: 'not-linked', version: found.hello.version };
+  return { state: 'linked', version: found.hello.version, seeAll: !!found.hello.see_all };
+}
+
+async function thLink() {
+  const found = await thFind();
+  if (!found) return { state: 'no-taskhawk', message: 'Open TaskHawk (1.5 or newer) on this PC, then try again.' };
+  if (found.hello.linking === false) return { state: 'off', message: 'Turn on Settings › Linked apps in TaskHawk.' };
+  const res = await fetch(`http://127.0.0.1:${found.port}/link/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ app: 'SnipHawk', see_all: true }) });
+  let json = null;
+  try { json = await res.json(); } catch (e) { json = null; }
+  if (res.status === 200 && json && json.token) {
+    await chrome.storage.local.set({ sh_taskhawk: { port: found.port, token: json.token, linked: Date.now() } });
+    return { state: 'linked', version: json.version, seeAll: !!json.see_all };
+  }
+  return { state: res.status === 403 ? 'refused' : 'error', message: (json && json.error) || 'TaskHawk answered ' + res.status };
+}
+
+const thLists = {};
+async function thListId(name) {
+  const n = String(name || 'SnipHawk').trim() || 'SnipHawk';
+  if (thLists[n]) return thLists[n];
+  const r = await thCall('POST', 'lists', { name: n });
+  if (r.status === 200 && r.body && r.body.id) thLists[n] = r.body.id;
+  return thLists[n] || '';
+}
+
+/** task: { id?, title, due (ms)?, dueDate ("YYYY-MM-DD")?, time ("HH:mm")?, reminder (ms)?, notes?, label?, url?, list?, completed? } */
+async function thAddTask(task) {
+  const data = await store.load();
+  const id = String(task.id || ('sh:' + store.uid())).slice(0, 100);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dstr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const body = { title: String(task.title || 'Task').slice(0, 500), completed: !!task.completed, create: true };
+  body.list_id = await thListId(task.list || data.settings.thList);
+  if (task.label) body.label = String(task.label).slice(0, 200);
+  if (task.url && /^https:\/\//i.test(task.url)) body.url = task.url;
+  if (task.notes) body.notes = String(task.notes).slice(0, 4000);
+  if (task.dueDate) body.due_date = task.dueDate;
+  if (task.due) {
+    const d = new Date(task.due);
+    body.due_date = dstr(d);
+    if (task.time !== false && (d.getHours() || d.getMinutes())) body.due_time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  if (task.reminder) { const r = new Date(task.reminder); body.reminder = `${dstr(r)}T${pad(r.getHours())}:${pad(r.getMinutes())}`; }
+  const r = await thCall('PUT', 'tasks/' + encodeURIComponent(id), body);
+  if (r.status === 200 || r.status === 201) return { ok: true, id, created: r.status === 201, task: r.body };
+  return { error: (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
+}
+
+async function thAll(query) {
+  const qs = new URLSearchParams();
+  for (const k of ['label', 'due', 'done']) if (query[k]) qs.set(k, query[k]);
+  const r = await thCall('GET', 'all' + (qs.toString() ? '?' + qs : ''));
+  if (r.status === 403) return { error: (r.body && r.body.error) || 'SnipHawk can\'t see your tasks. Link again in Settings → TaskHawk.', list: [] };
+  return { list: Array.isArray(r.body) ? r.body : [] };
+}
+
+async function thComplete(label) {
+  if (!label) return { completed: 0 };
+  const r = await thCall('POST', 'complete?label=' + encodeURIComponent(label));
+  return r.status === 200 ? { completed: (r.body && r.body.completed) || 0 } : { error: (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
+}
+
 /* ---------------------------------------------- call timer and reminders */
 
 // [[%timerstart]] / [[%timer]] / [[%timerstop]]: one timer at a time, kept while the browser is open.
@@ -402,6 +529,11 @@ async function addReminder(msg) {
   list.push({ id, at, note: String(msg.note || '').slice(0, 300), url: String(msg.url || ''), number: String(msg.number || ''), title: String(msg.title || '').slice(0, 200) });
   await chrome.storage.local.set({ sh_reminders: list.slice(-100) });
   chrome.alarms.create('remind:' + id, { when: at });
+  // Also a TaskHawk task (due then, with a reminder), when SnipHawk is linked with it
+  const data = await store.load();
+  if (data.settings.thReminders !== false && (await thSaved()).token) {
+    thAddTask({ id: 'sh:remind:' + id, title: (msg.number ? msg.number + ': ' : '') + (msg.note || 'Follow up'), due: at, reminder: at, label: msg.number || '', url: msg.url, notes: msg.title || '' }).catch(() => {});
+  }
 }
 
 async function removeReminder(id) {
@@ -482,6 +614,11 @@ chrome.commands && chrome.commands.onCommand.addListener(async (cmd, tab) => {
   if (cmd === 'toggle-pause') {
     const paused = await isPaused();
     await setPaused(paused ? 0 : 60);
+    return;
+  }
+  if (cmd === 'ticket-task') {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError);
     return;
   }
   if (cmd === 'copy-ticket') {
