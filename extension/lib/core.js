@@ -338,9 +338,27 @@
   /** [[%tab]]: where the text continues in the next text box. */
   const TAB_MARK = '\u2063\u2063SHTAB\u2063\u2063';
 
-  /** Changes a form field's text for [[%field(Label|first)]]: first, last (word), upper, lower, title. */
+  /**
+   * A person's name from an email address box: "Dan Smith <dan.smith@x.com>; …" → "Dan Smith",
+   * "dan.smith@x.com" → "Dan Smith". Anything without an @ comes back as it is.
+   */
+  function nameFromAddress(value) {
+    const all = String(value == null ? '' : value).trim();
+    if (!all.includes('@')) return all;
+    const first = all.split(/[;,\n]/).map((x) => x.trim()).filter(Boolean)[0] || '';
+    const named = first.match(/^"?([^"<@]+?)"?\s*</);
+    if (named) return named[1].trim();
+    const mail = first.match(/([A-Za-z0-9._%+'-]+)@/);
+    if (!mail) return first;
+    return mail[1].split(/[._+-]+/).map((w) => w.replace(/\d+/g, '')).filter((w) => w.length > 1)
+      .map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  }
+
+  /** Changes a form field's text for [[%field(Label|first)]]: first, last (word), upper, lower, title, name. */
   function applyMods(value, mods) {
     let v = String(value == null ? '' : value).trim();
+    // An email address (the To box): use the person's name, so [[%field(To|first)]] gives "Dan".
+    if (v.includes('@') && (mods.includes('first') || mods.includes('last') || mods.includes('name'))) v = nameFromAddress(v);
     for (const m of mods) {
       switch (m) {
         case 'first': v = v.split(/\s+/)[0] || ''; break;
@@ -1073,7 +1091,7 @@
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
     browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
     parseForm, resolveVariant, isActive, fixTypo, TYPOS, phraseKey, hash, meKey,
-    resolveDate, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
+    resolveDate, nameFromAddress, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
     markdownToHtml, suggestNames, actionSteps, ACTION, parseDateAnswer, BUILT_IN_CONDITIONS,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

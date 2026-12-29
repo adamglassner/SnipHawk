@@ -65,6 +65,13 @@ eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-
  console.log(inc.text === 'abel' ? 'ok  field fallback prefers first' : 'FAIL fallback order ' + inc.text); if (inc.text !== 'abel') process.exitCode = 1;
  const hf = c.humanize('[[%field(Caller/Requested for|first)]]');
  console.log(hf === '(Caller or Requested for)' ? 'ok  humanize fallback' : 'FAIL humanize fallback ' + hf); if (hf !== '(Caller or Requested for)') process.exitCode = 1;
+ const mails = { a: 'dan.smith@example.com', b: 'Dan Smith <dan.smith@example.com>; pat@example.com', c: 'mary-jane.o.brien2@x.org' };
+ for (const [k, want] of [['a', 'Dan'], ['b', 'Dan'], ['c', 'Mary']]) {
+   const r2 = await c.expandBody('[[%field(To|first)]]', { getField: async () => mails[k] });
+   console.log(r2.text === want ? 'ok  To first name ' + k : 'FAIL To ' + k + ' ' + r2.text); if (r2.text !== want) process.exitCode = 1;
+ }
+ const full = await c.expandBody('[[%field(To|name)]] / [[%field(To)]]', { getField: async () => 'dan.smith@example.com' });
+ console.log(full.text === 'Dan Smith / dan.smith@example.com' ? 'ok  To name + raw' : 'FAIL To name ' + full.text); if (full.text !== 'Dan Smith / dan.smith@example.com') process.exitCode = 1;
  const h = c.humanize('Hi [[%field(Caller|first)]][[%tab]]');
  console.log(h === 'Hi (Caller) →' ? 'ok  humanize field' : 'FAIL humanize ' + h);
 })();

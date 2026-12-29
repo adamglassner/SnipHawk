@@ -755,20 +755,41 @@
     });
   }
 
-  /** "Dan Smith <dan.smith@…>" or "dan.smith@…" in the To box → "Dan Smith". */
-  function nameFromRecipients(fromEl) {
-    const to = findFieldValue('To', fromEl) || findFieldValue('Recipients', fromEl) || '';
-    const first = String(to).split(/[;,\n]/).map((x) => x.trim()).filter(Boolean)[0] || '';
-    const named = first.match(/^"?([^"<@]+?)"?\s*</);
-    if (named) return named[1].trim();
-    const mail = first.match(/([A-Za-z0-9._%+'-]+)@/);
-    if (!mail) return '';
-    return mail[1].split(/[._-]+/).map((w) => w.replace(/\d+/g, '')).filter((w) => w.length > 1)
-      .map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  /**
+   * What's in an address box (To, Cc). Email windows often show addresses as "chips" next to an
+   * empty text box, so this reads the whole row around the box's label as well.
+   */
+  function addressBox(label, fromEl) {
+    const direct = findFieldValue(label, fromEl);
+    if (direct && direct.includes('@')) return direct;
+    const want = normLabel(label);
+    let found = '';
+    walkDeep(topDocument().documentElement, (el) => {
+      const own = el.tagName === 'LABEL' || /^(TH|TD|SPAN|DIV)$/.test(el.tagName) && el.children.length === 0
+        ? el.textContent : (el.getAttribute('aria-label') || el.getAttribute('label') || '');
+      if (normLabel(own) !== want) return;
+      let box = el;
+      for (let i = 0; i < 4 && box; i++) {
+        box = box.parentElement || (box.getRootNode && box.getRootNode().host) || null;
+        if (!box) break;
+        const parts = [box.innerText || ''];
+        box.querySelectorAll('input, textarea').forEach((x) => { if (x.type !== 'hidden') parts.push(x.value || ''); });
+        box.querySelectorAll('[title*="@"], [data-email], [aria-label*="@"]').forEach((x) => parts.push(x.getAttribute('data-email') || x.getAttribute('title') || x.getAttribute('aria-label') || ''));
+        const text = parts.join('; ');
+        const m = text.match(/"?[^";,\n<]*"?\s*<[^>]+@[^>]+>|[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+        if (m) { found = m[0].trim(); return true; }
+      }
+    });
+    return found || direct || '';
   }
+
+  /** "Dan Smith <dan.smith@…>" or "dan.smith@…" in the To box → "Dan Smith". */
+  const nameFromRecipients = (fromEl) => core.nameFromAddress(addressBox('To', fromEl) || addressBox('Recipients', fromEl));
 
   /** A field on screen; in ServiceNow's email window, the field from the ticket it's for. */
   async function fieldWithFallbacks(label, el) {
+    const want = normLabel(label);
+    if (want === 'to' || want === 'cc' || want === 'recipients') return addressBox(label, el);
     const here = findFieldValue(label, el);
     if (here || !looksLikeServiceNow()) return here;
     const rec = await recordField(label);

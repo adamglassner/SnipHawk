@@ -1255,7 +1255,7 @@
     if (tool.insert === 'field') {
       const label = await dialog({
         title: 'Fill in from the form', icon: 'search', okText: 'Next',
-        message: 'Type the field\'s name exactly as it shows on screen. In ServiceNow, for example: Caller, Requested for, Number, Short description, Assignment group. To try more than one, put / between them: Caller/Requested for works on incidents, RITMs and SCTASKs.',
+        message: 'Type the field\'s name exactly as it shows on screen. In ServiceNow, for example: Caller, Requested for, Number, Short description, Assignment group. To try more than one, put / between them: Caller/Requested for works on incidents, RITMs and SCTASKs. In an email, To with "First word" gives the first name of the person it\'s going to.',
         input: { label: 'Field name', placeholder: 'Caller/Requested for', value: 'Caller/Requested for', validate: (v) => !v ? 'Type the field name.' : (/[|()\[\]]/.test(v) ? 'Leave out | ( ) [ and ].' : null) },
       });
       if (!label) return;
@@ -2778,6 +2778,7 @@
         <table>
           ${row('[[%field(Caller)]]', 'Fills in a field from the record on screen, by its name as you see it: Caller, Number, Short description, Assignment group, Category… Use the <b>Form field</b> button.')}
           ${row('[[%field(Caller|first)]]', 'Just part of it: <code>first</code> or <code>last</code> word (first or last name), <code>upper</code>, <code>lower</code> or <code>title</code> case')}
+          ${row('[[%field(To|first)]]', 'In an email (like ServiceNow\'s ⋯ → Email), the first name of the person it\'s going to, from the To box: <code>dan.smith@company.com</code> or <code>Dan Smith &lt;dan.smith@…&gt;</code> gives <code>Dan</code>')}
           ${row('[[%field(Caller/Requested for|first)]]', 'Tries each field in turn and uses the first one that has something in it, so one snippet works on incidents (Caller) and on RITMs and SCTASKs (Requested for)')}
           ${row('[[%tab]]', 'Jumps to the next text box and keeps typing there, to fill several fields at once (for example Short description, then Description). Use the <b>Next field</b> button.')}
           ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
