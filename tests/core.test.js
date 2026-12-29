@@ -59,6 +59,12 @@ eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-
  const r = await c.expandBody('Hi [[%field(Caller|first|title)]], re [[%field(Number)]][[%tab]]x [[%field(Nope)]]!', ctx);
  const ok = r.text === 'Hi Abel, re INC0012345' + c.TAB_MARK + 'x !';
  console.log(ok ? 'ok  field + tab' : 'FAIL field ' + JSON.stringify(r)); if (!ok) process.exitCode = 1;
+ const ritm = await c.expandBody('Hi [[%field(Caller/Requested for|first)]] [[%field(Caller / Requested for)]]', { getField: async (l) => ({ 'Requested for': 'dan smith' })[l] || '' });
+ console.log(ritm.text === 'Hi dan dan smith' ? 'ok  field fallback (RITM/SCTASK)' : 'FAIL fallback ' + JSON.stringify(ritm)); if (ritm.text !== 'Hi dan dan smith') process.exitCode = 1;
+ const inc = await c.expandBody('[[%field(Caller/Requested for|first)]]', { getField: async (l) => ({ 'Caller': 'abel tuter', 'Requested for': 'dan smith' })[l] || '' });
+ console.log(inc.text === 'abel' ? 'ok  field fallback prefers first' : 'FAIL fallback order ' + inc.text); if (inc.text !== 'abel') process.exitCode = 1;
+ const hf = c.humanize('[[%field(Caller/Requested for|first)]]');
+ console.log(hf === '(Caller or Requested for)' ? 'ok  humanize fallback' : 'FAIL humanize fallback ' + hf); if (hf !== '(Caller or Requested for)') process.exitCode = 1;
  const h = c.humanize('Hi [[%field(Caller|first)]][[%tab]]');
  console.log(h === 'Hi (Caller) →' ? 'ok  humanize field' : 'FAIL humanize ' + h);
 })();

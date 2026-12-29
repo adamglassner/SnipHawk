@@ -1255,12 +1255,12 @@
     if (tool.insert === 'field') {
       const label = await dialog({
         title: 'Fill in from the form', icon: 'search', okText: 'Next',
-        message: 'Type the field\'s name exactly as it shows on screen. In ServiceNow, for example: Caller, Number, Short description, Assignment group, Category.',
-        input: { label: 'Field name', placeholder: 'Caller', validate: (v) => !v ? 'Type the field name.' : (/[|()\[\]]/.test(v) ? 'Leave out | ( ) [ and ].' : null) },
+        message: 'Type the field\'s name exactly as it shows on screen. In ServiceNow, for example: Caller, Requested for, Number, Short description, Assignment group. To try more than one, put / between them: Caller/Requested for works on incidents, RITMs and SCTASKs.',
+        input: { label: 'Field name', placeholder: 'Caller/Requested for', value: 'Caller/Requested for', validate: (v) => !v ? 'Type the field name.' : (/[|()\[\]]/.test(v) ? 'Leave out | ( ) [ and ].' : null) },
       });
       if (!label) return;
       const part = await dialog({
-        title: `Which part of “${label}”?`, icon: 'search',
+        title: `Which part of “${label.split('/').map((x) => x.trim()).join(' or ')}”?`, icon: 'search',
         message: 'For names, the first word is usually the first name.',
         buttons: [
           { text: 'Cancel', value: null },
@@ -2653,13 +2653,13 @@
 
   const STARTERS = {
     servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve, follow up, call and voicemail notes, password reset, closing soon', list: [
-      ['snack', 'Hi [[%field(Caller|first)]],\n\nThank you for contacting [[%me(team)]]. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n[[%me(name)]]'],
-      ['snres', 'Hi [[%field(Caller|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n[[%me(name)]]'],
-      ['snfu', 'Hi [[%field(Caller|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
-      ['sncall', '[[%d(M/D/YYYY h:mm A)]] – Spoke with [[%field(Caller)]]: %summary%'],
-      ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
-      ['snpw', '[[%set(Short description)]]Password reset\n[[%set(Description)]][[%field(Caller)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
-      ['sn3', 'Hi [[%field(Caller|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 business days, on [[%d(dddd, MMMM D|+3 business days)]]. Reply any time before then if you still need help.\n\nThanks,\n[[%me(name)]]'],
+      ['snack', 'Hi [[%field(Caller/Requested for|first)]],\n\nThank you for contacting [[%me(team)]]. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n[[%me(name)]]'],
+      ['snres', 'Hi [[%field(Caller/Requested for|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n[[%me(name)]]'],
+      ['snfu', 'Hi [[%field(Caller/Requested for|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
+      ['sncall', '[[%d(M/D/YYYY h:mm A)]] – Spoke with [[%field(Caller/Requested for)]]: %summary%'],
+      ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller/Requested for)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
+      ['snpw', '[[%set(Short description)]]Password reset\n[[%set(Description)]][[%field(Caller/Requested for)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
+      ['sn3', 'Hi [[%field(Caller/Requested for|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 business days, on [[%d(dddd, MMMM D|+3 business days)]]. Reply any time before then if you still need help.\n\nThanks,\n[[%me(name)]]'],
     ] },
     onboarding: { name: 'IT onboarding', icon: 'user', blurb: 'Welcome email, accounts ready, laptop shipped, first-day checklist, temporary password', list: [
       ['obwelcome', 'Hi [[%input(New hire first name)]],\n\nWelcome to [[%me(company)]]! I\'m [[%me(first)]] from IT, and I\'ll help get you set up before your first day on [[%datefield(Start date|dddd, MMMM D)]].\n\nYour laptop will ship by [[%d(dddd, MMMM D|from Start date -3 business days)]]. If you have any questions before then, just reply to this email.\n\nThanks,\n[[%me(name)]]\n[[%me(title)]]'],
@@ -2778,6 +2778,7 @@
         <table>
           ${row('[[%field(Caller)]]', 'Fills in a field from the record on screen, by its name as you see it: Caller, Number, Short description, Assignment group, Category… Use the <b>Form field</b> button.')}
           ${row('[[%field(Caller|first)]]', 'Just part of it: <code>first</code> or <code>last</code> word (first or last name), <code>upper</code>, <code>lower</code> or <code>title</code> case')}
+          ${row('[[%field(Caller/Requested for|first)]]', 'Tries each field in turn and uses the first one that has something in it, so one snippet works on incidents (Caller) and on RITMs and SCTASKs (Requested for)')}
           ${row('[[%tab]]', 'Jumps to the next text box and keeps typing there, to fill several fields at once (for example Short description, then Description). Use the <b>Next field</b> button.')}
           ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
         </table>

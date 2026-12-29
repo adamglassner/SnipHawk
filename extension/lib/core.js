@@ -893,7 +893,14 @@
         const label = parts.shift();
         const mods = parts.map((x) => x.toLowerCase());
         let value = '';
-        if (ctx.getField) { try { value = await ctx.getField(label); } catch (e) { value = ''; } }
+        if (ctx.getField) {
+          // "Caller/Requested for" tries each field in turn, so one snippet works on incidents, RITMs and SCTASKs.
+          const tries = [label, ...(label.includes('/') ? label.split('/').map((x) => x.trim()).filter(Boolean) : [])];
+          for (const l of tries) {
+            try { value = await ctx.getField(l); } catch (e) { value = ''; }
+            if (value && String(value).trim()) break;
+          }
+        }
         else if (ctx.fieldPreview) return { html: ctx.fieldPreview(label, mods), text: '' };
         return { text: applyMods(value, mods) };
       }
@@ -999,7 +1006,7 @@
       if (e) { const sn = getSnippet && getSnippet(e[1].trim()); return sn && depth < 5 ? humanize(sn.body, getSnippet, depth + 1) : raw; }
       if (/^%u(\(|$)|^%url$/i.test(t)) return '(page address)';
       const fl = t.match(/^%field\(([^|)]*)/i);
-      if (fl) return '(' + fl[1].trim() + ')';
+      if (fl) return '(' + fl[1].split('/').map((x) => x.trim()).filter(Boolean).join(' or ') + ')';
       if (/^%tab$/i.test(t)) return ' → ';
       if (/^%greeting$/i.test(t)) { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
       const mm = t.match(/^%me\(([^|)]*)/i);
