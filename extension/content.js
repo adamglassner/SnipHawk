@@ -276,6 +276,15 @@
       nextCounter: (name, start) => new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'counter', name, start }, (res) => { void chrome.runtime.lastError; r(res && res.n != null ? res.n : start || 1); }); } catch (e) { r(start || 1); } }),
       url: topUrl(),
       title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })(),
+      snOrigin: looksLikeServiceNow() ? location.origin : '',
+      snPortal: settings.snPortal || 'sp',
+      getRecord: () => currentRecord(el),
+      getLastComment: (kind) => lastComment(kind),
+      timer: (what) => new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'timer', what }, (res) => { void chrome.runtime.lastError; r((res && res.ms) || 0); }); } catch (e) { r(0); } }),
+      remind: (at, note) => new Promise((r) => {
+        const rec = { number: ticketNumberHere(), title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })() };
+        try { chrome.runtime.sendMessage({ type: 'remind', at, note, url: topUrl(), number: rec.number, title: rec.title }, () => { void chrome.runtime.lastError; r(); }); } catch (e) { r(); }
+      }),
     };
   }
 
@@ -329,7 +338,7 @@
       simple = !r.placeholders && !r.split;
     }
 
-    report('stat', { id: snippet.id, saved: insertedLength - replaceLength - (via === 'hotkey' ? 1 : 0) });
+    report('stat', { id: snippet.id, saved: insertedLength - replaceLength - (via === 'hotkey' ? 1 : 0), sn: looksLikeServiceNow() ? ticketTypeHere() : '' });
     core.placeholderNames(sn.body).forEach((n) => insertedBlanks.add(n));
     lastExp = (replaceLength && simple && settings.undoExpand && (via === 'hotkey' || via === 'hint')) ? {
       el, abbr, before, time: Date.now(),
@@ -799,6 +808,223 @@
     return '';
   }
 
+  /* ------------------------------------------------ more from the ticket */
+
+  /** The ticket number on screen (or the one this email window is about). */
+  function ticketNumberHere() {
+    const n = String(findFieldValue('Number', document.documentElement) || '').trim().toUpperCase();
+    if (/^[A-Z]{2,6}\d{5,}$/.test(n)) return n;
+    if (isEmailWindow()) return emailKeys().find((k) => !SYS_ID.test(k)) || '';
+    return '';
+  }
+
+  /** "inc", "ritm", "sctask"… for the ticket on screen. */
+  const ticketTypeHere = () => core.ticketTypeOf(ticketNumberHere());
+
+  /** Tags that mark a snippet for a ticket type, for the picker and the SnipHawk bar. */
+  const TYPE_TAGS = {
+    inc: ['incident', 'incidents', 'inc'], ritm: ['ritm', 'requested item', 'request item', 'request'], req: ['req', 'request'],
+    sctask: ['sctask', 'catalog task', 'task'], task: ['task'], chg: ['change', 'chg'], prb: ['problem', 'prb'], cs: ['case', 'cs'],
+  };
+  const forTicketType = (s, type) => !!type && (s.tags || []).some((t) => (TYPE_TAGS[type] || [type]).includes(String(t).toLowerCase()));
+
+  /** The record behind this page: { table, sysId, number } (for portal links). */
+  async function currentRecord(el) {
+    let table = '';
+    let sysId = '';
+    const urls = [location.href];
+    try { if (window.top !== window) urls.push(window.top.location.href); } catch (e) { /* other site */ }
+    for (const u of urls) {
+      try {
+        const url = new URL(u);
+        const uri = url.searchParams.get('uri') ? new URL(url.searchParams.get('uri'), url.origin) : null;
+        for (const x of [url, uri].filter(Boolean)) {
+          const ws = x.pathname.match(/\/record\/([a-z0-9_]+)\/([0-9a-f]{32})/i);
+          if (ws) { table = table || ws[1]; sysId = sysId || ws[2]; }
+          const cl = x.pathname.match(/\/([a-z0-9_]+)\.do$/i);
+          if (cl && !/^(nav_to|email_client|home|navpage)$/i.test(cl[1]) && x.searchParams.get('sys_id')) { table = table || cl[1]; sysId = sysId || x.searchParams.get('sys_id'); }
+          if (x.searchParams.get('sysparm_table') && x.searchParams.get('sysparm_sys_id')) { table = table || x.searchParams.get('sysparm_table'); sysId = sysId || x.searchParams.get('sysparm_sys_id'); }
+        }
+      } catch (e) { /* not a URL */ }
+    }
+    let number = ticketNumberHere();
+    if (!number && isEmailWindow()) number = (await recordField('Number')).value || '';
+    return { table, sysId: SYS_ID.test(sysId) ? sysId : '', number };
+  }
+
+  /**
+   * The latest entry in the ticket's activity. kind: "reply" (customer-visible, from someone else),
+   * "any", "work notes" or "comments". Newest entries are first in ServiceNow's activity streams.
+   */
+  async function lastComment(kind) {
+    const me = String((settings.me || {}).name || '').trim().toLowerCase();
+    const SEL = '.h-card, li.activity-stream-entry, [class*="activity-entry"], [class*="journal-entry"], [class*="activity-card"], [class*="activities-entry"], now-record-activity-entry, sn-activity-entry, [data-type="journal"]';
+    const entries = [];
+    walkDeep(topDocument().documentElement, (el) => {
+      if (entries.length > 60) return true;
+      if (!el.matches || !el.matches(SEL)) return;
+      if (entries.some((e) => e.contains(el))) return;
+      entries.push(el);
+    });
+    const textOf = (n) => (n ? (n.innerText || n.textContent || '') : '').replace(/\u00a0/g, ' ').trim();
+    const pick = (root, sel) => { let hit = null; walkDeep(root, (x) => { if (x.matches && x.matches(sel)) { hit = x; return true; } }); return hit; };
+    for (const e of entries) {
+      const all = textOf(e);
+      const type = /work notes?/i.test(all.slice(0, 200)) ? 'work notes' : /(additional )?comments?|customer/i.test(all.slice(0, 200)) ? 'comments' : 'other';
+      const body = pick(e, '.sn-widget-textblock-body, [class*="textblock-body"], [class*="entry-body"], [class*="activity-body"], [class*="journal-body"], [class*="comment-body"], now-rich-text, .sn-widget-list-table');
+      const author = textOf(pick(e, '.sn-card-component-createdby, [class*="createdby"], [class*="created-by"], [class*="author"], [class*="user-name"], [class*="username"]')).toLowerCase();
+      const text = textOf(body);
+      if (!text) continue;
+      if (kind === 'any') return text;
+      if (kind === 'work notes' || kind === 'work note') { if (type === 'work notes') return text; continue; }
+      if (kind === 'comments' || kind === 'comment') { if (type === 'comments') return text; continue; }
+      // a reply: not a work note, and not written by you
+      if (type === 'work notes') continue;
+      if (me && author && (author === me || author.startsWith(me) || me.startsWith(author))) continue;
+      return text;
+    }
+    return '';
+  }
+
+  /* ---------------------------- ServiceNow email window: subject from the ticket */
+
+  let subjectDone = false;
+  async function fillEmailSubject() {
+    if (subjectDone || !active || !isEmailWindow() || !looksLikeServiceNow() || settings.snSubject === false) return;
+    const c = innerControl(findControl('Subject', document.documentElement));
+    if (!c || controlValue(c) == null || String(controlValue(c)).trim()) { subjectDone = true; return; }
+    const fmt = settings.snSubjectFormat || '[[%field(Number)]] – [[%field(Short description)]]';
+    const r = await core.expandBody(fmt, expandCtx(c));
+    const text = String(r.text || '').replace(/\s*–\s*$/, '').replace(/^\s*–\s*/, '').trim();
+    if (!text || subjectDone || String(controlValue(c)).trim()) return;
+    subjectDone = true;
+    const v = c.value;
+    c.value = text;
+    c.dispatchEvent(new Event('input', { bubbles: true }));
+    c.dispatchEvent(new Event('change', { bubbles: true }));
+    if (v === c.value) subjectDone = false;
+  }
+
+  /* ------------------------------------------ ticket summary for Teams/chat */
+
+  async function copyTicketSummary() {
+    if (!looksLikeServiceNow()) return false;
+    const fmt = settings.snSummary || '[[%field(Number)]] · [[%field(Short description)]] · [[%field(Caller/Requested for)]]';
+    const r = await core.expandBody(fmt, expandCtx(document.body || document.documentElement));
+    const text = String(r.text || '').replace(/(\s·\s)+$/, '').replace(/^(\s·\s)+/, '').replace(/(\s·\s){2,}/g, ' · ').trim();
+    if (!text || !/[A-Z]{2,6}\d{5,}/.test(text)) return false;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+    (document.body || document.documentElement).appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (!ok && navigator.clipboard) { try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = false; } }
+    if (ok) flashNote('Copied: ' + text);
+    return ok;
+  }
+
+  /** A small note in the corner of the page. */
+  function flashNote(text, ms = 2600) {
+    const doc = document;
+    const c = palette(window);
+    const host = doc.createElement('sniphawk-note');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; right: 16px; bottom: ' + (document.querySelector('sniphawk-bar') ? 58 : 16) + 'px;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>.n{font:13px/1.4 "Segoe UI",system-ui,sans-serif;background:${c.bg};color:${c.text};border:1px solid ${c.border};border-left:3px solid ${c.accent};border-radius:10px;padding:9px 12px;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:420px;}</style><div class="n"></div>`;
+    root.querySelector('.n').textContent = text;
+    (doc.body || doc.documentElement).appendChild(host);
+    setTimeout(() => host.remove(), ms);
+  }
+
+  /* -------------------------------------------------- the SnipHawk bar on tickets */
+
+  let snBar = null;
+  let lastBox = null;
+  function trackBox(e) {
+    const el = editableOf(e.composedPath ? e.composedPath()[0] : e.target);
+    if (el && !(snBar && snBar.contains(el))) lastBox = el;
+  }
+
+  /** Where a bar click goes: the box you were last in, or the comment/work notes/email body box. */
+  function barTarget() {
+    if (lastBox && lastBox.isConnected) return lastBox;
+    for (const label of ['Additional comments', 'Comments', 'Work notes', 'Body', 'Message']) {
+      const c = innerControl(findControl(label, document.documentElement));
+      const ed = c && editableOf(c);
+      if (ed && visible(ed)) return ed;
+    }
+    return null;
+  }
+
+  function showSnBar() {
+    if (snBar || !active || settings.snBar === false || !looksLikeServiceNow() || !document.body) return;
+    const isRecord = isEmailWindow() || (idsHere(false).length && ticketNumberHere());
+    if (!isRecord) return;
+    if (window !== window.top) { try { if (window.top.document.querySelector('sniphawk-bar')) return; } catch (e) { /* other site */ } }
+    const c = palette(window);
+    const host = document.createElement('sniphawk-bar');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483646; right: 14px; bottom: 14px;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+      .w { font: 13px/1.35 "Segoe UI", system-ui, sans-serif; color: ${c.text}; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+      .pill { display: flex; align-items: center; gap: 6px; background: ${c.bg}; border: 1px solid ${c.border}; border-radius: 999px; padding: 5px 11px 5px 8px; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.18); font-weight: 600; user-select: none; }
+      .pill:hover { border-color: ${c.accent}; }
+      .dot { width: 10px; height: 10px; border-radius: 3px; background: ${c.accent}; }
+      .x { margin-left: 4px; color: ${c.text3}; font-weight: 400; padding: 0 2px; }
+      .x:hover { color: ${c.text}; }
+      .panel { display: none; background: ${c.bg}; border: 1px solid ${c.border}; border-radius: 12px; padding: 6px; box-shadow: 0 12px 34px rgba(0,0,0,.25); width: 300px; max-height: 340px; overflow: auto; }
+      .open .panel { display: block; }
+      .h { font-size: 11px; font-weight: 700; color: ${c.text3}; text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px 3px; }
+      .it { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+      .it:hover { background: ${c.soft}; }
+      .ab { font: 600 12px ui-monospace, Consolas, monospace; color: ${c.accent2}; white-space: nowrap; }
+      .pv { color: ${c.text2}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .act { display: flex; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid ${c.border}; margin-top: 4px; }
+      .btn { flex: 1; text-align: center; padding: 6px; border-radius: 8px; cursor: pointer; color: ${c.text2}; font-size: 12px; }
+      .btn:hover { background: ${c.soft}; color: ${c.text}; }
+      .empty { padding: 8px; color: ${c.text3}; font-size: 12px; }
+    </style><div class="w"><div class="panel"></div><div class="pill"><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
+    const w = root.querySelector('.w');
+    const panel = root.querySelector('.panel');
+    const type = ticketTypeHere();
+    const render = () => {
+      const forType = activeSnippets.filter((x) => forTicketType(x, type));
+      const fav = activeSnippets.filter((x) => x.favorite && !forType.includes(x));
+      const item = (x) => `<div class="it" data-id="${escHtml(x.id)}"><span class="ab">${escHtml(x.name)}</span><span class="pv">${x.private && settings.pinHash ? '••••••' : escHtml(core.humanize(x.body, lookup).replace(/\s+/g, ' ').slice(0, 70))}</span></div>`;
+      const label = type ? type.toUpperCase() : 'this ticket';
+      panel.innerHTML = (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
+        + (fav.length ? '<div class="h">Favorites</div>' + fav.slice(0, 10).map(item).join('') : '')
+        + (!forType.length && !fav.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
+        + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="copy">Copy ticket summary</div></div>';
+    };
+    root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
+    panel.addEventListener('mousedown', (e) => e.preventDefault());
+    root.querySelector('.pill').addEventListener('click', (e) => {
+      if (e.target.closest('.x')) { host.remove(); snBar = null; snBarHidden = true; return; }
+      if (!w.classList.contains('open')) render();
+      w.classList.toggle('open');
+    });
+    panel.addEventListener('click', async (e) => {
+      const it = e.target.closest('.it');
+      const btn = e.target.closest('.btn');
+      if (btn && btn.dataset.a === 'copy') { w.classList.remove('open'); copyTicketSummary(); return; }
+      const el = barTarget();
+      if (btn && btn.dataset.a === 'pick') { w.classList.remove('open'); if (el) { el.focus(); openPicker(el); } else flashNote('Click in a text box first.'); return; }
+      if (!it) return;
+      const snip = snippets.find((x) => x.id === it.dataset.id);
+      w.classList.remove('open');
+      if (!el) { flashNote('Click in the comment, work notes or email box first.'); return; }
+      el.focus();
+      await insertSnippet(el, snip, 0, 'menu');
+    });
+    document.body.appendChild(host);
+    snBar = host;
+  }
+  let snBarHidden = false;
+
   /** The next text box after `el` in page order (for [[%tab]]), skipping hidden and read-only ones. */
   function nextEditable(el) {
     const all = [];
@@ -946,7 +1172,9 @@
         if (target) { setControl(target, st.value); if (editableOf(target)) cur = editableOf(target); }
         else { cur.focus(); insertText(cur, st.value); if (isField(cur)) notifyChanged(cur); }
       } else if (st.type === 'set') {
-        const c = innerControl(findControl(st.value, cur));
+        let c = innerControl(findControl(st.value, cur));
+        // [[%set(Resolution code/Close code)]] tries each name.
+        if (!c && st.value.includes('/')) for (const part of st.value.split('/').map((x) => x.trim()).filter(Boolean)) { c = innerControl(findControl(part, cur)); if (c) break; }
         if (!c) { missing.push(st.value); target = null; continue; }
         target = c;
       } else if (st.type === 'click') {
@@ -1260,6 +1488,8 @@
       ['Turn SnipHawk off on this site', async () => { const d = await store.load(); let h = ''; try { h = new URL(url).hostname; } catch (e) { /* ignore */ } if (h && !d.settings.blocklist.includes(h)) { d.settings.blocklist.push(h); await store.save(d); } }],
       ['Open SnipHawk', () => report('openOptions', {})],
       ['Open Insights', () => report('openOptions', { hash: '#insights' })],
+      ['Copy ticket summary (ServiceNow)', () => copyTicketSummary()],
+      ['Start the call timer', () => { try { chrome.runtime.sendMessage({ type: 'timer', what: 'start' }, () => { void chrome.runtime.lastError; flashNote('Call timer started'); }); } catch (e) { /* gone */ } }],
     ];
     const render = () => {
       const raw = input.value;
@@ -1281,13 +1511,15 @@
           .map(([v, name]) => ({ kind: 'text', text: v, html: `<span class="big">${escHtml(v)}</span><div class="tx">${escHtml(name)}</div>` }));
         sections.push(['Emoji', emo], ['Symbols', sym]);
       } else if (!q) {
-        const fav = activeSnippets.filter((s) => s.favorite);
-        const site = settings.siteFirst !== false ? activeSnippets.filter((s) => !s.favorite && forSite(s)) : [];
-        const shown = new Set([...fav, ...site].map((s) => s.id));
+        const tType = looksLikeServiceNow() ? ticketTypeHere() : '';
+        const typed = tType ? activeSnippets.filter((s) => forTicketType(s, tType)) : [];
+        const fav = activeSnippets.filter((s) => s.favorite && !typed.includes(s));
+        const site = settings.siteFirst !== false ? activeSnippets.filter((s) => !s.favorite && !typed.includes(s) && forSite(s)) : [];
+        const shown = new Set([...typed, ...fav, ...site].map((s) => s.id));
         const recent = activeSnippets.filter((s) => !shown.has(s.id) && uses[s.id]).sort((a, b) => uses[b.id].last - uses[a.id].last).slice(0, 5);
         recent.forEach((s) => shown.add(s.id));
         const rest = activeSnippets.filter((s) => !shown.has(s.id)).sort((a, b) => a.name.localeCompare(b.name));
-        sections.push(['Favorites', fav.map(snipItem)], ['For this site', site.map(snipItem)], ['Recent', recent.map(snipItem)], ['All snippets', rest.slice(0, 60).map(snipItem)]);
+        sections.push(['For this ' + (tType ? tType.toUpperCase() : 'ticket'), typed.map(snipItem)], ['Favorites', fav.map(snipItem)], ['For this site', site.map(snipItem)], ['Recent', recent.map(snipItem)], ['All snippets', rest.slice(0, 60).map(snipItem)]);
       } else {
         const hits = activeSnippets
           .filter((s) => s.name.toLowerCase().includes(q) || (!s.private && s.body.toLowerCase().includes(q)) || (s.tags || []).some((t) => t.toLowerCase().includes(q)) || (s.note || '').toLowerCase().includes(q))
@@ -1296,6 +1528,7 @@
             let rank = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : 3;
             if (s.favorite) rank -= 0.5;
             if (settings.siteFirst !== false && forSite(s)) rank -= 0.3;
+            if (forTicketType(s, looksLikeServiceNow() ? ticketTypeHere() : '')) rank -= 0.4;
             return { s, rank };
           })
           .sort((a, b) => a.rank - b.rank || a.s.name.localeCompare(b.s.name))
@@ -1899,6 +2132,9 @@
   window.addEventListener('focusout', () => snapshotSoon(400), true);
   document.addEventListener('visibilitychange', () => { if (document.hidden) snapshotSoon(0); });
   setTimeout(() => snapshotSoon(0), 1500);
+  window.addEventListener('focusin', trackBox, true);
+  setTimeout(() => { fillEmailSubject(); if (!snBarHidden) showSnBar(); }, 1600);
+  setTimeout(() => { fillEmailSubject(); if (!snBarHidden) showSnBar(); }, 4500);
   setTimeout(() => snapshotSoon(0), 5000);
   // Marks this page as having SnipHawk, so the page around a frame doesn't add a second copy.
   try { document.documentElement.setAttribute('data-sniphawk', version); } catch (e) { /* ignore */ }
@@ -1961,6 +2197,11 @@
         insertSnippet(el, snip, 0, 'menu').then(() => reply({ ok: true }), () => reply({ ok: false }));
         return true;
       }
+      if (msg && msg.type === 'copyTicket') {
+        copyTicketSummary().then((ok) => reply({ ok }), () => reply({ ok: false }));
+        return true;
+      }
+      if (msg && msg.type === 'note' && msg.text) { if (window === window.top) flashNote(msg.text); return; }
       if (msg && msg.type === 'textTools') {
         if (window === window.top || document.hasFocus()) openTextTools();
         reply({ ok: true });

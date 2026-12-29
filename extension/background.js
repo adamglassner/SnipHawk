@@ -81,7 +81,7 @@ let statsQueue = Promise.resolve();
 const queue = (fn) => { statsQueue = statsQueue.then(fn, fn).catch(() => {}); return statsQueue; };
 const dayKey = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 
-function recordUse(id, saved) {
+function recordUse(id, saved, sn) {
   return queue(async () => {
     const st = await store.stats();
     st.snippets = st.snippets || {};
@@ -96,6 +96,14 @@ function recordUse(id, saved) {
     day.uses++;
     day.saved += Math.max(0, saved | 0);
     st.days[k] = day;
+    // ServiceNow time saved by ticket type (inc, ritm, sctask…)
+    if (sn && /^[a-z]{2,6}$/.test(sn)) {
+      st.sn = st.sn || {};
+      const t = st.sn[sn] || { uses: 0, saved: 0 };
+      t.uses++;
+      t.saved += Math.max(0, saved | 0);
+      st.sn[sn] = t;
+    }
     const keys = Object.keys(st.days).sort();
     keys.slice(0, Math.max(0, keys.length - 400)).forEach((x) => delete st.days[x]);
     await chrome.storage.local.set({ sh_stats: st });
@@ -159,9 +167,10 @@ async function updateBadge() {
   const list = (await chrome.storage.local.get('sh_suggestions')).sh_suggestions || [];
   const n = list.filter((x) => !x.dismissed && !x.seen).length;
   const paused = await isPaused();
+  const timing = !!((await (chrome.storage.session || chrome.storage.local).get('sh_timer')).sh_timer);
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : '#d97706' });
-    await chrome.action.setBadgeText({ text: paused ? 'off' : n ? String(n) : '' });
+    await chrome.action.setBadgeBackgroundColor({ color: paused ? '#6b7280' : timing ? '#2563eb' : '#d97706' });
+    await chrome.action.setBadgeText({ text: paused ? 'off' : timing ? 'call' : n ? String(n) : '' });
     await chrome.action.setTitle({ title: paused ? 'SnipHawk (paused)' : 'SnipHawk' });
   } catch (e) { /* ignore */ }
 }
@@ -175,12 +184,16 @@ async function markSuggestionsSeen() {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
-  if (msg.type === 'stat') { recordUse(String(msg.id), msg.saved); return; }
+  if (msg.type === 'stat') { recordUse(String(msg.id), msg.saved, msg.sn); return; }
   if (msg.type === 'typo') { recordTypo(); return; }
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
   if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
   if (msg.type === 'copied' && typeof msg.text === 'string') { rememberClip(msg.text); return; }
   if (msg.type === 'snRecord' && Array.isArray(msg.keys) && msg.fields) { rememberRecord(msg.keys, msg.fields); return; }
+  if (msg.type === 'timer') { callTimer(msg.what).then((ms) => reply({ ms }), () => reply({ ms: 0 })); return true; }
+  if (msg.type === 'remind') { addReminder(msg).then(() => reply({ ok: true }), () => reply({ ok: false })); return true; }
+  if (msg.type === 'reminders') { reminders().then((list) => reply({ list }), () => reply({ list: [] })); return true; }
+  if (msg.type === 'removeReminder') { removeReminder(msg.id).then(() => reply({ ok: true })); return true; }
   if (msg.type === 'snField') { recordFieldFor(msg).then(reply, () => reply({ value: '', found: false })); return true; }
   if (msg.type === 'clipAt') { clipAt(msg.n).then((text) => reply({ text })); return true; }
   if (msg.type === 'clips') { clipsList().then((list) => reply({ list })); return true; }
@@ -246,12 +259,14 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'add-selection', title: 'SnipHawk: save "%s" as a snippet', contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'text-tools', title: 'SnipHawk: text tools (change case, tidy, bullets…)', contexts: ['selection', 'editable'] });
   chrome.contextMenus.create({ id: 'save-form', title: 'SnipHawk: save this form as a snippet', contexts: ['page', 'editable', 'frame'] });
+  chrome.contextMenus.create({ id: 'copy-ticket', title: 'SnipHawk: copy ticket summary', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'pause', title: (await isPaused()) ? 'SnipHawk: turn back on' : 'SnipHawk: pause for an hour', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'block-site', title: 'SnipHawk: turn off on this site', contexts: ['page', 'frame'] });
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
+  if (id === 'copy-ticket' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyTicket' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id.startsWith('snip:')) {
     if (!tab) return;
     chrome.tabs.sendMessage(tab.id, { type: 'insertSnippet', id: id.slice(5) }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError);
@@ -363,6 +378,60 @@ async function recordFieldFor(msg) {
   return { value, found: true };
 }
 
+/* ---------------------------------------------- call timer and reminders */
+
+// [[%timerstart]] / [[%timer]] / [[%timerstop]]: one timer at a time, kept while the browser is open.
+async function callTimer(what) {
+  const area = chrome.storage.session || chrome.storage.local;
+  const start = (await area.get('sh_timer')).sh_timer || 0;
+  if (what === 'start') { await area.set({ sh_timer: Date.now() }); updateBadge(); return 0; }
+  const ms = start ? Date.now() - start : 0;
+  if (what === 'stop') { await area.remove('sh_timer'); updateBadge(); }
+  return ms;
+}
+
+// [[%remind(4 hours|Call Dan back)]]: a notification later that opens the ticket again.
+async function reminders() {
+  return ((await chrome.storage.local.get('sh_reminders')).sh_reminders || []).sort((a, b) => a.at - b.at);
+}
+
+async function addReminder(msg) {
+  const list = await reminders();
+  const id = store.uid();
+  const at = Math.max(Date.now() + 60000, +msg.at || 0);
+  list.push({ id, at, note: String(msg.note || '').slice(0, 300), url: String(msg.url || ''), number: String(msg.number || ''), title: String(msg.title || '').slice(0, 200) });
+  await chrome.storage.local.set({ sh_reminders: list.slice(-100) });
+  chrome.alarms.create('remind:' + id, { when: at });
+}
+
+async function removeReminder(id) {
+  const list = (await reminders()).filter((r) => r.id !== id);
+  await chrome.storage.local.set({ sh_reminders: list });
+  chrome.alarms.clear('remind:' + id);
+}
+
+async function fireReminder(id) {
+  const r = (await reminders()).find((x) => x.id === id);
+  if (!r) return;
+  const title = 'Follow up' + (r.number ? ': ' + r.number : '');
+  const message = r.note || r.title || 'Time to check back on this ticket.';
+  if (chrome.notifications) {
+    chrome.notifications.create('remind:' + id, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title, message, priority: 2, requireInteraction: true });
+  }
+}
+
+chrome.notifications && chrome.notifications.onClicked.addListener(async (nid) => {
+  if (!nid.startsWith('remind:')) return;
+  const id = nid.slice(7);
+  const r = (await reminders()).find((x) => x.id === id);
+  chrome.notifications.clear(nid);
+  if (r && r.url) chrome.tabs.create({ url: r.url });
+  removeReminder(id);
+});
+chrome.notifications && chrome.notifications.onClosed && chrome.notifications.onClosed.addListener((nid, byUser) => {
+  if (byUser && nid.startsWith('remind:')) removeReminder(nid.slice(7));
+});
+
 /* ------------------------------------------------------- clipboard history */
 
 // Your last 10 copies from web pages, kept only while the browser is open (session storage).
@@ -415,6 +484,11 @@ chrome.commands && chrome.commands.onCommand.addListener(async (cmd, tab) => {
     await setPaused(paused ? 0 : 60);
     return;
   }
+  if (cmd === 'copy-ticket') {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: 'copyTicket' }, { frameId: 0 }, () => void chrome.runtime.lastError);
+    return;
+  }
   if (cmd === 'text-tools') {
     const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
     if (t) chrome.tabs.sendMessage(t.id, { type: 'textTools' }, () => void chrome.runtime.lastError);
@@ -431,6 +505,7 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'backup') autoBackup(false);
   if (a.name === 'packs') checkPacks();
   if (a.name === 'unpause') updateBadge();
+  if (a.name.startsWith('remind:')) fireReminder(a.name.slice(7));
 });
 
 /* ------------------------------------------------------- automatic backups */

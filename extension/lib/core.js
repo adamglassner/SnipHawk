@@ -81,6 +81,26 @@
     return new Date(+m[1], +m[2] - 1, +m[3], now.getHours(), now.getMinutes(), now.getSeconds());
   }
 
+  /** A date as a page shows it: 2026-12-29, 2026-12-29 10:15:00, 12/29/2026, 12-29-2026 3:00 PM, Dec 29, 2026… */
+  function parseFieldDate(v, now = new Date()) {
+    const t = String(v || '').trim();
+    if (!t) return null;
+    let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?/);
+    let y, mo, d, h = null, mi = 0, sec = 0, ap = '';
+    if (m) { [y, mo, d] = [+m[1], +m[2], +m[3]]; if (m[4] != null) { h = +m[4]; mi = +m[5]; sec = +(m[6] || 0); ap = m[7] || ''; } }
+    else if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?/))) {
+      [mo, d, y] = [+m[1], +m[2], +m[3] < 100 ? 2000 + +m[3] : +m[3]];
+      if (m[4] != null) { h = +m[4]; mi = +m[5]; sec = +(m[6] || 0); ap = m[7] || ''; }
+    } else {
+      const p = Date.parse(t);
+      if (isNaN(p)) return null;
+      return new Date(p);
+    }
+    if (ap) { if (/p/i.test(ap) && h < 12) h += 12; if (/a/i.test(ap) && h === 12) h = 0; }
+    const out = h == null ? new Date(y, mo - 1, d, now.getHours(), now.getMinutes(), now.getSeconds()) : new Date(y, mo - 1, d, h, mi, sec);
+    return isNaN(out) ? null : out;
+  }
+
   /**
    * The date for a [[%d(format|when)]] macro. "when" can hold offsets and words (see shiftDate),
    * "from Start date" (a fill-in date answer), business days, and "@PT" (show it in another time zone).
@@ -91,7 +111,10 @@
     text = text.replace(/@\s*([A-Za-z_\/+-]+)/, (m, z) => { zone = z; return ' '; });
     let base = now;
     text = text.replace(/\bfrom\s+(.+?)(?=\s*(?:[+-]\s*\d|\bin\s+\d|\d+\s*[A-Za-z]+\s+ago|\bnext\b|\blast\b|$))/i, (m, label) => {
-      const d = parseDateAnswer(ctx.form && ctx.form[label.trim().toLowerCase()], now);
+      const fm = label.trim().match(/^field\s+(.+)$/i);
+      const d = fm
+        ? parseFieldDate(ctx.fieldValues && ctx.fieldValues[fm[1].trim().toLowerCase()], now)
+        : parseDateAnswer(ctx.form && ctx.form[label.trim().toLowerCase()], now);
       if (d) base = d;
       return ' ';
     });
@@ -420,6 +443,45 @@
     return origin + '/text_search_exact_match.do?sysparm_search=' + encodeURIComponent(n);
   }
 
+  /** Your ServiceNow address (Settings → ServiceNow, or the page you're on). */
+  function snOrigin(ctx) {
+    const b = String(ctx.snBase || ctx.snOrigin || '').trim().replace(/\/+$/, '');
+    if (!b) return '';
+    return /^https?:\/\//i.test(b) ? b : 'https://' + b;
+  }
+
+  /** The service portal page for a ticket (sys_id and table from the page), or a portal search for its number. */
+  function portalUrl(ctx, rec, num) {
+    const base = snOrigin(ctx);
+    if (!base) return null;
+    const portal = String(ctx.snPortal || 'sp').replace(/^\/+|\/+$/g, '') || 'sp';
+    const n = String(num || '').trim().toUpperCase();
+    if (/^KB\d{5,}$/.test(n)) return `${base}/${portal}?id=kb_article&sysparm_article=${encodeURIComponent(n)}`;
+    if (rec && rec.sysId && rec.table && (!n || !rec.number || rec.number.toUpperCase() === n)) {
+      return `${base}/${portal}?id=ticket&table=${encodeURIComponent(rec.table)}&sys_id=${encodeURIComponent(rec.sysId)}`;
+    }
+    if (!TICKET_RE.test(n)) return null;
+    return `${base}/${portal}?id=search&q=${encodeURIComponent(n)}`;
+  }
+
+  /** 6 minutes, 1 hour 5 minutes, 45 seconds. "mm:ss" gives 06:12. */
+  function humanDuration(ms, fmt) {
+    const total = Math.max(0, Math.round((ms || 0) / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    if (/^mm:ss$/i.test(fmt)) return String(h * 60 + m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    if (/^h:mm:ss$/i.test(fmt)) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    if (/^minutes$/i.test(fmt)) return String(Math.max(1, Math.round(total / 60)));
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+    if (total < 60) return plural(sec, 'second');
+    const parts = [];
+    if (h) parts.push(plural(h, 'hour'));
+    const mins = m + (sec >= 30 && !h ? 1 : 0);
+    if (mins || !h) parts.push(plural(mins, 'minute'));
+    return parts.join(' ');
+  }
+
   /* --------------------------------------------------- passwords and IDs */
 
   function randInt(n) {
@@ -616,6 +678,41 @@
     return day === label;
   }
 
+  /** Words for ticket types in [[%if(ticket=…)]] → the number's letters. */
+  const TICKET_TYPES = {
+    incident: 'inc', inc: 'inc', ritm: 'ritm', 'requested item': 'ritm', 'request item': 'ritm', req: 'req', request: 'req',
+    sctask: 'sctask', 'catalog task': 'sctask', task: 'task', change: 'chg', chg: 'chg', problem: 'prb', prb: 'prb',
+    case: 'cs', cs: 'cs', kb: 'kb', ctask: 'ctask', ptask: 'ptask',
+  };
+
+  /** The letters of a ticket number: INC0012345 → "inc". */
+  const ticketTypeOf = (num) => (String(num || '').trim().match(/^([A-Za-z]+)\d{5,}$/) || [, ''])[1].toLowerCase();
+
+  /** Page fields a snippet's conditions and dates need, fetched up front: { "priority": "1 - Critical", " ticket": "ritm" }. */
+  async function prefetchFields(body, ctx) {
+    if (!ctx.getField || ctx.fieldValues) return ctx;
+    const labels = new Set();
+    for (const m of String(body).matchAll(/%if\(\s*field\s*:\s*([^=!~)\]]+)/gi)) labels.add(m[1].trim());
+    for (const m of String(body).matchAll(/\bfrom\s+field\s+(.+?)(?=\s*(?:[+-]\s*\d|\bin\s+\d|\d+\s*[A-Za-z]+\s+ago|\bnext\b|\blast\b|@|\)|$))/gi)) labels.add(m[1].trim());
+    const wantTicket = /%if\(\s*ticket\b/i.test(body);
+    if (!labels.size && !wantTicket) return ctx;
+    const fv = {};
+    for (const l of labels) {
+      let v = '';
+      for (const part of [l, ...(l.includes('/') ? l.split('/').map((x) => x.trim()).filter(Boolean) : [])]) {
+        try { v = String(await ctx.getField(part) || ''); } catch (e) { v = ''; }
+        if (v.trim()) break;
+      }
+      fv[l.toLowerCase()] = v;
+    }
+    if (wantTicket) {
+      let num = ctx.ticketNumber || '';
+      if (!num) { try { num = await ctx.getField('Number'); } catch (e) { num = ''; } }
+      fv[' ticket'] = ticketTypeOf(num);
+    }
+    return { ...ctx, fieldValues: fv };
+  }
+
   function testCondition(cond, ctx) {
     if (ctx.previewAll) return true;
     const form = ctx.form || {};
@@ -625,6 +722,19 @@
     if (BUILT_IN_CONDITIONS.has(bl) && !(bl in form)) {
       const r = builtInCondition(bl, bm[3], now);
       return bm[2] === '!=' ? !r : r;
+    }
+    // [[%if(field:Priority=1)]], [[%if(field:Assignment group~Service Desk)]], [[%if(ticket=RITM)]]
+    const fieldCond = cond.match(/^\s*(field\s*:\s*([^=!~]+?)|ticket)\s*(?:(!=|=|~)(.*))?$/is);
+    if (fieldCond) {
+      const fv = ctx.fieldValues || {};
+      const isTicket = !fieldCond[2];
+      let v = String((isTicket ? fv[' ticket'] : fv[fieldCond[2].trim().toLowerCase()]) ?? '').trim().toLowerCase();
+      const op = fieldCond[3];
+      if (!op) return v !== '';
+      let want = String(fieldCond[4] || '').trim().toLowerCase();
+      if (isTicket) want = TICKET_TYPES[want] || want.toUpperCase().replace(/\d+$/, '').toLowerCase();
+      const hit = op === '~' ? v.includes(want) : (v === want || v.startsWith(want + ' ') || v.startsWith(want + '-'));
+      return op === '!=' ? !hit : hit;
     }
     const get = (label) => form[label.trim().toLowerCase()];
     const m = cond.match(/^(.*?)(!=|=)(.*)$/s);
@@ -651,6 +761,12 @@
         const label = dfm[1].split('|')[0].trim();
         const key = label.toLowerCase();
         if (label && (!acc.has(key) || acc.get(key).fromIf)) acc.set(key, { type: 'date', label, key, options: [], def: '', text: '' });
+        continue;
+      }
+      const kbm = inner.match(/^%kb\((.*)\)$/is);
+      if (kbm) {
+        const label = kbm[1].split('|')[0].trim();
+        if (label && !/\d/.test(label) && !acc.has(label.toLowerCase())) acc.set(label.toLowerCase(), { type: 'input', label, key: label.toLowerCase(), options: [], def: '', text: '' });
         continue;
       }
       const trm = inner.match(/^%track\((.*)\)$/is);
@@ -681,14 +797,14 @@
         const mm = f[1].match(/^(.*?)(!=|=)/s);
         const label = (mm ? mm[1] : f[1]).trim();
         const key = label.toLowerCase();
-        if (BUILT_IN_CONDITIONS.has(key)) continue;
+        if (BUILT_IN_CONDITIONS.has(key) || /^field\s*:/i.test(label) || key === 'ticket' || /^field\s*:|^ticket\s*~/i.test(f[1])) continue;
         if (label && !acc.has(key)) acc.set(key, { type: mm ? 'input' : 'check', label, key, options: [], def: mm ? '' : false, text: '', fromIf: true });
         continue;
       }
       const dm = inner.match(/^%d\((.*)\)$/is);
       if (dm) {
         const from = dm[1].match(/\|.*?\bfrom\s+(.+?)(?=\s*(?:[+-]\s*\d|\bin\s+\d|\d+\s*[A-Za-z]+\s+ago|\bnext\b|\blast\b|@|$))/i);
-        if (from) {
+        if (from && !/^field\s/i.test(from[1].trim())) {
           const label = from[1].trim();
           const key = label.toLowerCase();
           if (label && (!acc.has(key) || acc.get(key).fromIf)) acc.set(key, { type: 'date', label, key, options: [], def: '', text: '' });
@@ -771,6 +887,7 @@
    * Returns Promise<{ text, caret }> where caret is the index of [[%c]] or -1.
    */
   async function expandBody(body, ctx = {}, depth = 0) {
+    ctx = await prefetchFields(body, ctx);
     const now = ctx.now || new Date();
     const html = !!ctx.html;
     const out = (v) => (html ? escHtml(v).replace(/\r?\n/g, '<br>') : v);
@@ -881,6 +998,59 @@
       if (wt) {
         const ms = /ms$/i.test(wt[1]) ? parseFloat(wt[1]) : parseFloat(wt[1]) * 1000;
         return { html: html ? '' : ACTION + 'wait:' + Math.min(10000, Math.max(0, ms || 0)) + ACTION, text: '' };
+      }
+      // The latest reply in the ticket's activity: [[%lastcomment]] (from someone else, customer-visible),
+      // [[%lastcomment(any)]], [[%lastcomment(work notes)]]. Add |quote to start each line with "> ".
+      const lc = inner.match(/^%lastcomment(?:\((.*?)\))?(?:\|(.*))?$/is);
+      if (lc) {
+        const args = ((lc[1] || '') + '|' + (lc[2] || '')).split('|').map((x) => x.trim().toLowerCase()).filter(Boolean);
+        const kind = args.find((a) => a !== 'quote') || 'reply';
+        let v = '';
+        if (ctx.getLastComment) { try { v = String(await ctx.getLastComment(kind) || ''); } catch (e) { v = ''; } }
+        else if (ctx.formPreview) return { html: ctx.formPreview('Last reply', 'input', []), text: '' };
+        v = v.trim();
+        if (args.includes('quote')) v = v.split(/\r?\n/).map((l) => '> ' + l).join('\n');
+        return { text: v };
+      }
+      // A link the customer can open in the service portal: [[%portallink]] (this ticket), [[%portallink(KB0012345)]].
+      const pl = inner.match(/^%portallink(?:\((.*)\))?$/is);
+      if (pl) {
+        const rec = ctx.getRecord ? await ctx.getRecord() : null;
+        const num = (pl[1] || '').trim() || (rec && rec.number) || '';
+        const url = portalUrl(ctx, rec, num);
+        if (!url) return { text: num };
+        return html ? { html: `<a href="${escHtml(url)}">${escHtml(num || 'your request')}</a>`, text: '' } : { text: url };
+      }
+      // A knowledge article link: [[%kb(KB0012345)]], [[%kb(KB0012345|portal)]], or ask: [[%kb(Article number)]].
+      const kb = inner.match(/^%kb\((.*)\)$/is);
+      if (kb) {
+        const args = kb[1].split('|').map((x) => x.trim());
+        const key = args[0].toLowerCase();
+        if (!ctx.form && ctx.formPreview && !/\d/.test(args[0])) return { html: ctx.formPreview(args[0] + ' (article link)', 'input', []), text: '' };
+        const num = (ctx.form && key in ctx.form ? String(ctx.form[key]) : args[0]).trim().toUpperCase();
+        const base = snOrigin(ctx);
+        if (!/^KB\d{5,}$/.test(num) || !base) return { text: num };
+        const url = /^portal$/i.test(args[1] || '')
+          ? `${base}/${ctx.snPortal || 'sp'}?id=kb_article&sysparm_article=${encodeURIComponent(num)}`
+          : `${base}/kb_view.do?sysparm_article=${encodeURIComponent(num)}`;
+        return html ? { html: `<a href="${escHtml(url)}">${escHtml(num)}</a>`, text: '' } : { text: url };
+      }
+      // Call timer: [[%timerstart]] starts it, [[%timer]] says how long so far, [[%timerstop]] says how long and stops it.
+      const tm = inner.match(/^%timer(start|stop)?(?:\((.*)\))?$/is);
+      if (tm) {
+        const what = (tm[1] || 'show').toLowerCase();
+        let ms = 0;
+        if (ctx.timer) { try { ms = await ctx.timer(what); } catch (e) { ms = 0; } }
+        if (what === 'start') return { text: '' };
+        return { text: humanDuration(ms, (tm[2] || '').trim()) };
+      }
+      // Follow-up reminder: [[%remind(4 hours)]], [[%remind(3 business days|Call Dan back)]]. Puts nothing in the text.
+      const rm = inner.match(/^%remind\((.*)\)$/is);
+      if (rm) {
+        const [when, note] = splitOnce(rm[1], '|');
+        const at = resolveDate(now, /^\s*(in\s|[+-])/i.test(when) ? when : 'in ' + when, ctx).date;
+        if (ctx.remind && !ctx.previewAll) { try { await ctx.remind(at.getTime(), (note || '').trim()); } catch (e) { /* ignore */ } }
+        return { text: '' };
       }
       const tl = inner.match(/^%ticketlink\((.*)\)$/is);
       if (tl) {
@@ -1009,6 +1179,11 @@
       const th = t.match(/^%track\(([^|)]*)/i);
       if (th) return '(tracking link)';
       if (/^%ticketlink\(/i.test(t)) return '(ticket link)';
+      if (/^%lastcomment/i.test(t)) return '(last reply)';
+      if (/^%portallink/i.test(t)) return '(portal link)';
+      if (/^%kb\(/i.test(t)) return '(article link)';
+      if (/^%timerstart/i.test(t) || /^%remind\(/i.test(t)) return '';
+      if (/^%timer/i.test(t)) return '(call length)';
       const sh = t.match(/^%set\((.*)\)$/i);
       if (sh) return ' [' + sh[1].trim() + ':] ';
       const ckh = t.match(/^%click\((.*)\)$/i);
@@ -1091,7 +1266,7 @@
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
     browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
     parseForm, resolveVariant, isActive, fixTypo, TYPOS, phraseKey, hash, meKey,
-    resolveDate, nameFromAddress, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
+    resolveDate, nameFromAddress, parseFieldDate, humanDuration, portalUrl, ticketTypeOf, TICKET_TYPES, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
     markdownToHtml, suggestNames, actionSteps, ACTION, parseDateAnswer, BUILT_IN_CONDITIONS,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

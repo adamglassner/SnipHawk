@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SnipHawk",
   "short_name": "SnipHawk",
-  "version": "1.4.5",
+  "version": "1.5.0",
   "description": "Text expander with fill-in forms, smart suggestions and time-saved insights: type a short abbreviation, press Shift+Space, get the full text.",
   "author": "Bytehawk Studio",
   "homepage_url": "https://github.com/adamglassner/SnipHawk",
@@ -36,7 +36,8 @@
     "scripting",
     "alarms",
     "downloads",
-    "downloads.ui"
+    "downloads.ui",
+    "notifications"
   ],
   "omnibox": {
     "keyword": "sh"
@@ -74,6 +75,12 @@
         "default": "Alt+Shift+T"
       },
       "description": "Text tools for the selected text"
+    },
+    "copy-ticket": {
+      "suggested_key": {
+        "default": "Alt+Shift+K"
+      },
+      "description": "Copy a summary of the ServiceNow ticket on screen"
     }
   }
 }

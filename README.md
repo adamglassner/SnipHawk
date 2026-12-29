@@ -63,6 +63,26 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 
 *My info* starts empty: SnipHawk never fills in example names or companies.
 
+### New in 1.5: more ServiceNow
+
+| Feature | What it does |
+|---|---|
+| **Cheat sheet** | A new page listing every code, with examples. Search it, click a code to copy it, or print it / save it as a PDF. |
+| **Last reply** | `[[%lastcomment]]` puts in the customer's latest reply from the ticket's activity (`|quote` quotes it; also `(any)` and `(work notes)`). |
+| **Catalog item answers** | `[[%field(…)]]` reads RITM and SCTASK questions by their label, like Start date, Manager or Location. |
+| **Dates from the ticket** | `[[%d(MMM D|from field Start date -3 business days)]]` counts from a date field on the page. |
+| **Sections by ticket** | `[[%if(field:Priority=1)]]…[[%endif]]` (`~` for contains) and `[[%if(ticket=RITM)]]`. |
+| **Portal and article links** | `[[%portallink]]` links to this ticket in the service portal; `[[%kb(KB0012345)]]` links to an article (`|portal` for the portal). |
+| **Resolve in one go** | `[[%set(…)]]` accepts several names (`Resolution code/Close code`) and picks dropdown choices; the ServiceNow starter has a full resolve snippet and a work note + comment one. |
+| **Email subject** | ⋯ → Email fills an empty subject from the ticket (`INC0012345 – Printer jam`). Change or turn it off in Settings → ServiceNow. |
+| **Ticket summary** | Alt+Shift+K (or right-click, or the SnipHawk bar) copies `INC0012345 · Printer jam · Dan Smith` for Teams. |
+| **Snippets by ticket type** | Tag snippets incident, ritm, sctask, change… and they show first in the picker and the SnipHawk bar on those tickets. |
+| **SnipHawk bar** | A small button in the corner of tickets and email windows: snippets for that ticket type and favorites, one click each. |
+| **Reminders** | `[[%remind(3 business days|Call Dan back)]]` gives you a notification later that opens the ticket. Upcoming reminders show in the toolbar popup. |
+| **Call timer** | `[[%timerstart]]`, then `[[%timerstop]]` puts in how long the call was ("6 minutes"). |
+| **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
+| **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
+
 ### SnipHawk Desktop
 
 [SnipHawk Desktop](https://github.com/adamglassner/SnipHawkDesktop) puts these same snippets into every Windows app (Outlook, Teams, Word, Notepad…). In SnipHawk's **Settings**, turn on **Keep SnipHawk Desktop up to date**: SnipHawk then saves a copy to `Downloads/SnipHawk backups/SnipHawk-desktop.json` whenever you change a snippet, and SnipHawk Desktop picks it up within a few seconds.

@@ -24,6 +24,7 @@
         <button data-view="settings"><span data-icon="settings"></span>Settings</button>
         <button data-view="blocklist"><span data-icon="block"></span>Blocked sites</button>
         <button data-view="backup"><span data-icon="backup"></span>Backup &amp; restore</button>
+        <button data-view="cheat"><span data-icon="braces"></span>Cheat sheet</button>
         <button data-view="help"><span data-icon="help"></span>Help &amp; macros</button>
         <button data-view="about"><span data-icon="info"></span>About</button>
       </nav>
@@ -217,6 +218,26 @@
               <div><b>Ticket numbers become links</b><small>In emails and other formatted editors, typing INC0012345, RITM0012345, CHG… then a space makes it a link to the record.</small></div>
               <label class="switch"><input type="checkbox" id="set-ticketlinks"><span class="track"></span></label>
             </div>
+            <div class="row">
+              <div><b>Service portal</b><small>The portal your customers use, for <code>[[%portallink]]</code> links: usually <code>sp</code> (yourcompany.service-now.com/<b>sp</b>).</small></div>
+              <input class="input narrow" id="set-snportal" placeholder="sp" style="width:140px">
+            </div>
+            <div class="row">
+              <div><b>SnipHawk bar on tickets</b><small>A small SnipHawk button in the corner of tickets and email windows: snippets for that ticket type and your favorites, one click each, plus Copy ticket summary.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snbar"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Fill in the email subject</b><small>When you open ⋯ → Email and the subject is empty, SnipHawk fills it in from the ticket.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snsubject"><span class="track"></span></label>
+            </div>
+            <div class="row col">
+              <div><b>Email subject</b><small>Any snippet text works here.</small></div>
+              <input class="input" id="set-snsubjectfmt">
+            </div>
+            <div class="row col">
+              <div><b>Ticket summary</b><small>What <kbd>Alt+Shift+K</kbd> (or the SnipHawk bar, or right-click) copies, for pasting into Teams or chat.</small></div>
+              <input class="input" id="set-snsummary">
+            </div>
           </div>
 
           <div class="card">
@@ -319,6 +340,13 @@
       </section>
 
       <!-- Help -->
+      <section class="view" id="view-cheat">
+        <header class="view-head"><div><h1>Cheat sheet</h1><p class="sub">Every code you can put in a snippet, with what it does. Click a code to copy it.</p></div>
+          <div class="head-actions"><button class="btn" id="cheat-print"><span data-icon="download"></span>Print or save as PDF</button></div></header>
+        <div class="cheat-bar"><input class="input" id="cheat-q" placeholder="Search codes: name, date, caller, email, reminder…"><div class="cheat-jump" id="cheat-jump"></div></div>
+        <div class="cheat" id="cheat"></div>
+      </section>
+
       <section class="view" id="view-help">
         <header class="view-head"><div><h1>Help &amp; macros</h1><p class="sub">Everything you can put in a snippet.</p></div></header>
         <div class="cards help" id="help"></div>

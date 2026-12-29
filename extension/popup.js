@@ -35,6 +35,29 @@
     note.textContent = paused ? 'SnipHawk is paused until ' + core.formatDate(new Date(until), 'h:mm A') + '.' : '';
   }
   renderPause();
+
+  // Running call timer and upcoming reminders
+  async function renderExtras() {
+    const box = $('#extras');
+    const area = chrome.storage.session || chrome.storage.local;
+    const start = (await area.get('sh_timer')).sh_timer || 0;
+    const list = await new Promise((r) => chrome.runtime.sendMessage({ type: 'reminders' }, (res) => { void chrome.runtime.lastError; r((res && res.list) || []); }));
+    const rows = [];
+    if (start) {
+      const mins = Math.max(0, Math.round((Date.now() - start) / 60000));
+      rows.push(`<div class="xrow timer"><span class="grow"><b>Call timer</b> · ${mins} min</span><button data-stop title="Stop the timer">■</button></div>`);
+    }
+    for (const r of list.slice(0, 4)) {
+      const when = core.formatDate(new Date(r.at), new Date(r.at).toDateString() === new Date().toDateString() ? 'h:mm A' : 'ddd MMM D, h:mm A');
+      rows.push(`<div class="xrow"><span class="grow"><b>${esc(r.number || 'Reminder')}</b> ${esc(r.note || '')}</span><span class="when">${esc(when)}</span><button data-rm="${esc(r.id)}" title="Remove">×</button></div>`);
+    }
+    box.innerHTML = rows.join('');
+    box.hidden = !rows.length;
+    box.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => chrome.runtime.sendMessage({ type: 'removeReminder', id: b.dataset.rm }, () => { void chrome.runtime.lastError; renderExtras(); })));
+    const stop = box.querySelector('[data-stop]');
+    if (stop) stop.addEventListener('click', () => chrome.runtime.sendMessage({ type: 'timer', what: 'stop' }, () => { void chrome.runtime.lastError; renderExtras(); }));
+  }
+  renderExtras();
   $('#pause').addEventListener('click', async () => {
     const until = (await chrome.storage.local.get('sh_paused_until')).sh_paused_until || 0;
     chrome.runtime.sendMessage({ type: 'pause', minutes: until > Date.now() ? 0 : 60 }, () => { void chrome.runtime.lastError; renderPause(); });

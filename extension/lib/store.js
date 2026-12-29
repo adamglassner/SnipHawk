@@ -51,6 +51,11 @@
     pinHash: '',            // private snippets: a PIN (stored as a salted hash)
     pinSalt: '',
     desktopSync: false,     // keep a copy for SnipHawk Desktop in Downloads/SnipHawk backups
+    snPortal: 'sp',         // ServiceNow service portal path, for [[%portallink]]
+    snSubject: true,        // fill ServiceNow's empty email subject from the ticket
+    snSubjectFormat: '[[%field(Number)]] – [[%field(Short description)]]',
+    snSummary: '[[%field(Number)]] · [[%field(Short description)]] · [[%field(Caller/Requested for)]]',
+    snBar: true,            // the SnipHawk bar on ServiceNow tickets
   };
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);

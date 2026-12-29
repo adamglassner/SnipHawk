@@ -433,3 +433,33 @@ textarea.code { font-family: var(--mono); font-size: 12.5px; min-height: 190px; 
 .dupe { display: flex; align-items: center; gap: 6px; }
 .dupe .quiet-item { grid-template-columns: auto; }
 .row .input.narrow[type] { width: auto; }
+
+.sn-types { width: 100%; border-collapse: collapse; }
+.sn-types td { padding: 7px 4px; border-bottom: 1px solid var(--border); }
+.sn-types tr:last-child td { border-bottom: 0; }
+.sn-types td:nth-child(2), .sn-types td:nth-child(3) { color: var(--text-2); text-align: right; }
+
+/* Cheat sheet */
+.cheat-bar { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 0 8px; }
+.cheat-bar .input { max-width: 520px; }
+.cheat-jump { display: flex; flex-wrap: wrap; gap: 6px; }
+.cheat-jump .chip { border: 1px solid var(--border); background: var(--panel); color: var(--text-2); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.cheat-jump .chip:hover { border-color: var(--accent); color: var(--text); }
+.cheat { display: flex; flex-direction: column; gap: 14px; }
+.cheat-card table { width: 100%; border-collapse: collapse; }
+.cheat-card td { padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 13.5px; }
+.cheat-card tr:last-child td { border-bottom: 0; }
+.cheat-card td:first-child { width: 44%; }
+.cheat-card .code { font: 600 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 6px; padding: 4px 7px; cursor: copy; text-align: left; white-space: pre-wrap; word-break: break-word; }
+.cheat-card .code:hover { outline: 1px solid var(--accent); }
+.cheat-card .ex { margin-top: 3px; color: var(--text-3); font-size: 12px; }
+.cheat-card .ex::before { content: "→ "; }
+@media print {
+  body.sniphawk-options, body { background: #fff !important; }
+  aside, #nav, .side, .sidebar, .view-head .head-actions, .cheat-bar, .view:not(#view-cheat) { display: none !important; }
+  #view-cheat { display: block !important; }
+  .cheat-card { break-inside: avoid; box-shadow: none !important; border: 1px solid #ddd !important; background: #fff !important; color: #111 !important; }
+  .cheat-card .code { color: #92400e !important; background: #fff7ed !important; }
+  .cheat-card td { color: #111 !important; border-color: #e5e7eb !important; }
+  .cheat-card .ex { color: #555 !important; }
+}

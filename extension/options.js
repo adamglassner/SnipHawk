@@ -40,7 +40,7 @@
       const fresh = pending && Date.now() - pending.time < 60000;
       newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined);
       history.replaceState(null, '', location.pathname);
-    } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights'].includes(hash)) {
+    } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights', 'cheat'].includes(hash)) {
       showView(hash);
     } else if (data.snippets.length) {
       selectedId = data.snippets[0].id;
@@ -143,6 +143,7 @@
     if (v === 'backup') { renderRevisions(); renderBackupInfo(); }
     if (v === 'insights') renderInsights();
     if (v === 'settings') renderSettings();
+    if (v === 'cheat') renderCheat();
   }
 
   function renderSide() {
@@ -482,6 +483,11 @@
     { icon: 'cursor', label: 'Click a button', insert: 'click', tip: 'Clicks a button by its label, like Save, after filling fields', more: true },
     { icon: 'clock', label: 'Wait', insert: '[[%wait(1)]]', tip: 'Waits a second between steps, for pages that need a moment', more: true },
     { icon: 'link', label: 'Ticket link', insert: 'ticket', tip: 'A link to a ServiceNow record, like INC0012345', more: true },
+    { icon: 'speech', label: 'Last reply', insert: 'lastcomment', tip: 'The latest customer reply in the ticket\'s activity (ServiceNow)', more: true },
+    { icon: 'globe', label: 'Portal link', insert: 'portal', tip: 'A link the customer can open in the service portal (ServiceNow)', more: true },
+    { icon: 'help', label: 'Article link', insert: 'kb', tip: 'A link to a knowledge article, like KB0012345 (ServiceNow)', more: true },
+    { icon: 'alarm', label: 'Reminder', insert: 'remind', tip: 'Reminds you to follow up later, with a notification that opens the ticket', more: true },
+    { icon: 'clock', label: 'Call timer', insert: 'timer', tip: 'Starts a timer, or puts in how long the call has been', more: true },
     { icon: 'clipboard', label: 'An earlier copy', insert: 'clipn', tip: 'Something you copied before the last thing ([[%p2]] is the one before)', more: true },
   ];
 
@@ -1339,6 +1345,53 @@
       if (what) target.insert(`[[%ticketlink(${what})]]`);
       return;
     }
+    if (tool.insert === 'lastcomment') {
+      const kind = await ui.listDialog({ title: 'Last reply', icon: 'speech', message: 'Puts in the newest entry from the ticket\'s activity, as it is when the snippet expands.',
+        items: [
+          { label: 'The customer\'s last reply', sub: 'The newest comment not written by you (set your name in My info)', value: '' },
+          { label: 'The customer\'s last reply, quoted', sub: 'Each line starts with "> "', value: '|quote' },
+          { label: 'The newest entry of any kind', value: '(any)' },
+          { label: 'The newest work note', value: '(work notes)' },
+        ] });
+      if (kind != null) target.insert(`[[%lastcomment${kind}]]`);
+      return;
+    }
+    if (tool.insert === 'portal') {
+      target.insert('[[%portallink]]');
+      toast('Links to this ticket in your service portal (Settings → ServiceNow → Service portal)');
+      return;
+    }
+    if (tool.insert === 'kb') {
+      const what = await dialog({ title: 'Article link', icon: 'help', okText: 'Insert', message: 'Type an article number, or a question (like Article number) to be asked each time.',
+        input: { label: 'Article number or question', value: 'Article number', validate: (v) => (!v ? 'Type a number or a question.' : null) } });
+      if (!what) return;
+      const where = await dialog({ title: 'Link to…', icon: 'help', message: 'Where should the link open?', buttons: [
+        { text: 'Cancel', value: null }, { text: 'Back office', value: 'office' }, { text: 'Service portal', value: 'portal', primary: true }] });
+      if (!where) return;
+      target.insert(`[[%kb(${what}${where === 'portal' ? '|portal' : ''})]]`);
+      return;
+    }
+    if (tool.insert === 'remind') {
+      const when = await dialog({ title: 'Reminder', icon: 'alarm', okText: 'Next', message: 'When should SnipHawk remind you? Like 4 hours, 2 days, 3 business days, tomorrow 9am.',
+        input: { label: 'When', value: '3 business days', validate: (v) => (!v ? 'Type when.' : null) } });
+      if (!when) return;
+      const note = await dialog({ title: 'Reminder note', icon: 'alarm', okText: 'Insert', message: 'What should the reminder say? The ticket number is added for you.',
+        input: { label: 'Note', value: 'Check back with [[%field(Caller/Requested for|first)]]', validate: () => null } });
+      if (note == null) return;
+      target.insert(`[[%remind(${when}${note ? '|' + note : ''})]]`);
+      return;
+    }
+    if (tool.insert === 'timer') {
+      const what = await ui.listDialog({ title: 'Call timer', icon: 'clock', message: 'Start the timer when the call starts (in one snippet), and put the length in when it ends (in another).',
+        items: [
+          { label: 'Start the timer', sub: 'Puts nothing in the text', value: '[[%timerstart]]' },
+          { label: 'How long so far', sub: 'Like 6 minutes', value: '[[%timer]]' },
+          { label: 'How long, and stop', sub: 'Like 6 minutes, then the timer resets', value: '[[%timerstop]]' },
+          { label: 'How long as 06:12', value: '[[%timer(mm:ss)]]' },
+        ] });
+      if (what) target.insert(what);
+      return;
+    }
     if (tool.insert === 'clipn') {
       const n = await ui.listDialog({ title: 'An earlier copy', icon: 'clipboard', message: 'SnipHawk remembers your last 10 copies from web pages while the browser is open.',
         items: [2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => ({ label: i === 2 ? 'The copy before the last one' : `Copy #${i}`, value: String(i) })) });
@@ -1895,6 +1948,15 @@
       if (e.target.checked) saveDesktopNow(false);
     });
     $('#desktop-now').addEventListener('click', () => saveDesktopNow(true));
+    $('#set-snportal').addEventListener('change', (e) => {
+      data.settings.snPortal = e.target.value.trim().replace(/^\/+|\/+$/g, '') || 'sp';
+      e.target.value = data.settings.snPortal;
+      flush();
+    });
+    flag('#set-snbar', 'snBar');
+    flag('#set-snsubject', 'snSubject');
+    $('#set-snsubjectfmt').addEventListener('change', (e) => { data.settings.snSubjectFormat = e.target.value.trim() || store.DEFAULT_SETTINGS.snSubjectFormat; e.target.value = data.settings.snSubjectFormat; flush(); });
+    $('#set-snsummary').addEventListener('change', (e) => { data.settings.snSummary = e.target.value.trim() || store.DEFAULT_SETTINGS.snSummary; e.target.value = data.settings.snSummary; flush(); });
     $('#set-snbase').addEventListener('change', (e) => {
       data.settings.snBase = e.target.value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
       e.target.value = data.settings.snBase;
@@ -2064,6 +2126,11 @@
     $('#set-sitefirst').checked = st.siteFirst !== false;
     $('#set-ticketlinks').checked = st.ticketLinks !== false;
     if (document.activeElement !== $('#set-snbase')) $('#set-snbase').value = st.snBase || '';
+    if (document.activeElement !== $('#set-snportal')) $('#set-snportal').value = st.snPortal || 'sp';
+    $('#set-snbar').checked = st.snBar !== false;
+    $('#set-snsubject').checked = st.snSubject !== false;
+    if (document.activeElement !== $('#set-snsubjectfmt')) $('#set-snsubjectfmt').value = st.snSubjectFormat || '';
+    if (document.activeElement !== $('#set-snsummary')) $('#set-snsummary').value = st.snSummary || '';
     $('#holidays').innerHTML = (st.holidays || []).map((d) => `<span class="pair">${esc(core.formatDate(new Date(d + 'T12:00:00'), 'ddd, MMM D, YYYY'))}<button data-d="${esc(d)}" title="Remove">${icon('x')}</button></span>`).join('') ||
       '<span class="hint">No days off added.</span>';
     $('#pin-status').textContent = st.pinHash ? 'A PIN is set. Private snippets show dots until you enter it.' : 'No PIN yet. You\'ll set one the first time you make a snippet private.';
@@ -2322,6 +2389,127 @@
     }));
   }
 
+
+  /* ------------------------------------------------------------ cheat sheet */
+
+  // [code, what it does, example result]
+  const CHEAT = [
+    ['From the page (ServiceNow and other forms)', 'search', [
+      ['[[%field(Caller)]]', 'A field from the record on screen, by its name as you see it', 'Dan Smith'],
+      ['[[%field(Caller|first)]]', 'Just the first word (the first name)', 'Dan'],
+      ['[[%field(Caller|last)]]', 'Just the last word (the last name)', 'Smith'],
+      ['[[%field(Caller|upper)]]', 'In CAPITALS. Also |lower and |title (Title Case)', 'DAN SMITH'],
+      ['[[%field(Caller/Requested for|first)]]', 'Tries each field in turn (put / between them) and uses the first one with something in it. Works on incidents, RITMs and SCTASKs', 'Dan'],
+      ['[[%field(To|first)]]', 'In an email: the first name of the person it\'s going to, from the To box', 'dan.smith@… → Dan'],
+      ['[[%field(To|name)]]', 'In an email: their full name from the address', 'Dan Smith'],
+      ['[[%field(Caller|first|title)]]', 'Modifiers can be combined, left to right', 'Dan'],
+      ['[[%field(Number)]]', 'The ticket number', 'INC0012345'],
+      ['[[%field(Short description)]]', 'Any other field: Assignment group, Category, Priority, State, catalog item questions…', 'Printer jam'],
+      ['[[%lastcomment]]', 'The customer\'s latest reply in the ticket\'s activity (not yours, not work notes)', 'It\'s still jamming'],
+      ['[[%lastcomment|quote]]', 'The same, with each line starting with "> "', '> It\'s still jamming'],
+      ['[[%lastcomment(any)]]', 'The newest entry of any kind. Also (work notes) and (comments)', ''],
+      ['[[%ticketlink(Number)]]', 'A link to the record (set your address in Settings → ServiceNow)', 'INC0012345 (link)'],
+      ['[[%portallink]]', 'A link to this ticket in the service portal, for customers', 'yourcompany.service-now.com/sp?id=ticket…'],
+      ['[[%kb(KB0012345)]]', 'A knowledge article link. Add |portal for the portal version, or put a question to be asked: [[%kb(Article number)]]', 'KB0012345 (link)'],
+      ['[[%url]]  [[%title]]  [[%domain]]', 'The page\'s address, title and site', ''],
+      ['[[%u(param:sys_id)]]', 'Part of the address: host, path, q, hash, protocol, origin, or param:name', ''],
+    ]],
+    ['Filling fields and pressing buttons', 'form', [
+      ['[[%set(Short description)]]Printer jam', 'Puts the text after it into a field by its name', ''],
+      ['[[%set(Resolution code/Close code)]]', 'Tries each field name in turn', ''],
+      ['[[%set(State)]]Resolved', 'Dropdowns pick the choice with that name', ''],
+      ['[[%click(Save)]]', 'Clicks a button by its name', ''],
+      ['[[%wait(1)]]', 'Waits a second between steps (or 500ms)', ''],
+      ['[[%tab]]', 'Jumps to the next text box and keeps typing there', ''],
+    ]],
+    ['Only sometimes', 'filter', [
+      ['[[%if(field:Priority=1)]]…[[%endif]]', 'Only when a field on the page matches. = starts with the value (1 matches "1 - Critical"), != is the opposite', ''],
+      ['[[%if(field:Assignment group~Desk)]]…[[%endif]]', '~ means contains', ''],
+      ['[[%if(field:Caller)]]…[[%endif]]', 'Only when the field has something in it', ''],
+      ['[[%if(ticket=RITM)]]…[[%endif]]', 'Only on that kind of ticket: incident, RITM, SCTASK, change, problem, request…', ''],
+      ['[[%if(Urgent)]]…[[%else]]…[[%endif]]', 'Shown when a fill-in checkbox is ticked, with [[%else]] for otherwise', ''],
+      ['[[%if(Priority=High)]]…[[%endif]]', 'When a fill-in answer matches', ''],
+      ['[[%if(day=Friday)]]…[[%endif]]', 'By day or time: day=Monday, weekday, weekend, time=morning, afternoon, evening, month=December', ''],
+      ['[[%pick]]A[[%or]]B[[%endpick]]', 'Picks one wording at random', ''],
+    ]],
+    ['Fill-in questions', 'form', [
+      ['[[%input(Name)]]', 'A text box, asked before the snippet goes in. Add a starting answer: [[%input(Name|there)]]', ''],
+      ['[[%paragraph(Details)]]', 'A bigger box for several lines', ''],
+      ['[[%choice(Priority|Low|Medium|High)]]', 'A dropdown; the first choice is picked to start', ''],
+      ['[[%check(Urgent| (urgent))]]', 'A checkbox that adds the text after | when ticked', ''],
+      ['[[%datefield(Start date|MMMM D)]]', 'A date picker', 'January 5'],
+      ['[[%track(Tracking number)]]', 'Asks for a tracking number and makes it a UPS, FedEx, USPS or DHL link', ''],
+    ]],
+    ['Dates and times', 'calendar', [
+      ['[[%d(MMMM D, YYYY)]]', 'Today, in any format (letters below)', 'December 29, 2026'],
+      ['[[%d(h:mm A)]]', 'The time', '2:05 PM'],
+      ['[[%d(dddd|tomorrow)]]', 'After | : tomorrow, yesterday, next friday, last monday, in 3 days, +2 weeks, -1 month…', 'Wednesday'],
+      ['[[%d(MMM D|+3 business days)]]', 'Business days skip weekends and your days off (Settings → Dates)', 'Jan 1'],
+      ['[[%d(h:mm A z|@PT)]]', 'In another time zone: ET, CT, MT, PT, AZ, AKT, HT, UTC…', '11:05 AM PST'],
+      ['[[%d(MMM D|from Start date +2 days)]]', 'Counted from a fill-in date question', ''],
+      ['[[%d(MMM D|from field Start date -3 business days)]]', 'Counted from a date field on the page (like a RITM\'s Start date)', ''],
+      ['[[%date]]  [[%time]]  [[%day]]  [[%month]]  [[%year]]', 'Quick versions', ''],
+      ['YYYY YY · MMMM MMM MM M Mo · DD D Do', 'Year, month, day: 2026 26 · December Dec 12 12 12th · 09 9 9th', ''],
+      ['dddd ddd dd · HH H hh h · mm ss · A a · z Z', 'Weekday, hours (24 or 12), minutes, seconds, AM/PM, zone', 'Tuesday Tue Tu · 14 14 02 2'],
+      ['[text]', 'Words in brackets are kept as typed: [Due] MMM D', ''],
+    ]],
+    ['You and your clipboard', 'user', [
+      ['[[%me(name)]]', 'From Settings → My info: name, first, last, title, email, phone, team, company, or your own', ''],
+      ['[[%me(name|first)]]', 'Field modifiers work here too', ''],
+      ['[[%p]]', 'What you last copied', ''],
+      ['[[%p2]] … [[%p10]]', 'Earlier copies (needs clipboard history on)', ''],
+      ['[[%greeting]]', 'Good morning, Good afternoon or Good evening', 'Good afternoon'],
+    ]],
+    ['Follow-ups and calls', 'alarm', [
+      ['[[%remind(4 hours)]]', 'A reminder later (a notification that opens this page). Puts nothing in the text. Also 2 days, 3 business days, tomorrow…', ''],
+      ['[[%remind(3 business days|Call Dan back)]]', 'With a note', ''],
+      ['[[%timerstart]]', 'Starts the call timer (puts nothing in the text)', ''],
+      ['[[%timer]]', 'How long the call has been', '6 minutes'],
+      ['[[%timerstop]]', 'How long, and stops the timer', '6 minutes'],
+      ['[[%timer(mm:ss)]]', 'As minutes:seconds. Also (h:mm:ss) and (minutes)', '06:12'],
+    ]],
+    ['Numbers, links and extras', 'calc', [
+      ['[[ 15% of 600 =]]', 'Math, worked out when it expands', '90'],
+      ['[[5 GB in MB =]]', 'Unit conversions: data, length, weight, time, volume, speed, temperature', '5120 MB'],
+      ['[[%counter(asset|4)]]', 'A number that goes up by one each time, 4 digits', '0007'],
+      ['[[%password(16)]]', 'A new strong password. Also (12|simple), (16|words)', ''],
+      ['[[%guid]]  [[%random(1-100)]]', 'A unique ID, a random number', ''],
+      ['[[=brb]]', 'Another snippet\'s text, inside this one', ''],
+      ['[[%c]]', 'Where the cursor ends up', ''],
+      ['%name%', 'A blank to fill in after it expands; Tab jumps to the next one', ''],
+    ]],
+    ['Keys', 'keyboard', [
+      ['Shift+Space', 'Expands the abbreviation before the cursor (change it in Settings)', ''],
+      ['Ctrl+Shift+Space', 'The snippet picker. Type : for emoji, # for earlier copies, > for commands', ''],
+      ['Alt+Shift+K', 'Copies a summary of the ServiceNow ticket on screen (set it up in Settings → ServiceNow)', 'INC0012345 · Printer jam · Dan Smith'],
+      ['Alt+Shift+T', 'Text tools for the selected text', ''],
+      ['Alt+Shift+P', 'Pauses SnipHawk for an hour', ''],
+    ]],
+  ];
+
+  let cheatWired = false;
+  function renderCheat() {
+    if (!cheatWired) {
+      cheatWired = true;
+      $('#cheat-q').addEventListener('input', renderCheat);
+      $('#cheat-print').addEventListener('click', () => { $('#cheat-q').value = ''; renderCheat(); setTimeout(() => window.print(), 50); });
+    }
+    const box = $('#cheat');
+    const q = ($('#cheat-q').value || '').trim().toLowerCase();
+    const groups = CHEAT.map(([title, ic, rows]) => [title, ic, rows.filter(([c, w, e]) => !q || (c + ' ' + w + ' ' + e + ' ' + title).toLowerCase().includes(q))]).filter((g) => g[2].length);
+    $('#cheat-jump').innerHTML = q ? '' : CHEAT.map(([t], i) => `<button class="chip" data-jump="${i}">${esc(t.replace(/ \(.*\)$/, ''))}</button>`).join('');
+    box.innerHTML = groups.length ? groups.map(([title, ic, rows]) => `<div class="card cheat-card" data-g="${esc(title)}"><h2>${icon(ic)}${esc(title)}</h2><table>
+      ${rows.map(([c, w, e]) => `<tr><td><button class="code" data-copy="${esc(c)}" title="Copy">${esc(c)}</button></td><td>${esc(w)}${e ? `<div class="ex">${esc(e)}</div>` : ''}</td></tr>`).join('')}
+      </table></div>`).join('') : '<p class="hint">Nothing matches. Try a shorter word.</p>';
+    $$('#cheat [data-copy]').forEach((b) => b.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied ' + b.dataset.copy); } catch (e) { toast('Couldn\'t copy', 'error'); }
+    }));
+    $$('#cheat-jump [data-jump]').forEach((b) => b.addEventListener('click', () => {
+      const card = $$('#cheat .cheat-card')[+b.dataset.jump];
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+  }
+
   /* ---------------------------------------------------------------- help */
 
   /** US federal holidays (with the weekday they're observed on). */
@@ -2366,6 +2554,8 @@
     const dayKey = (d) => core.formatDate(d, 'YYYY-MM-DD');
     const last30 = [];
     for (let i = 29; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); const k = dayKey(d); last30.push({ d, ...(days[k] || { uses: 0, saved: 0 }) }); }
+    const SN_TYPE_NAMES = { inc: 'Incidents', ritm: 'Requested items (RITM)', sctask: 'Catalog tasks (SCTASK)', req: 'Requests', chg: 'Changes', prb: 'Problems', task: 'Tasks', cs: 'Cases' };
+    const snRows = Object.entries(st.sn || {}).sort((a, b) => b[1].saved - a[1].saved);
     const week = last30.slice(-7).reduce((a, x) => ({ uses: a.uses + x.uses, saved: a.saved + x.saved }), { uses: 0, saved: 0 });
     const max = Math.max(1, ...last30.map((x) => x.saved));
     const W = 620; const H = 120; const bw = W / 30;
@@ -2390,6 +2580,8 @@
         <div class="stat"><span>Snippets used</span><b>${totalUses.toLocaleString()}</b><small>${totalSaved.toLocaleString()} keystrokes saved</small></div>
         <div class="stat"><span>Typos fixed</span><b>${(st.typos || 0).toLocaleString()}</b><small>${data.settings.autocorrect === false ? 'Typo fixer is off' : 'as you typed'}</small></div>
       </div>
+      ${snRows.length ? `<div class="card"><h2>${icon('layers')}In ServiceNow</h2>
+        <table class="sn-types">${snRows.map(([t, v]) => `<tr><td><b>${esc(SN_TYPE_NAMES[t] || t.toUpperCase())}</b></td><td>${v.uses.toLocaleString()} snippet${v.uses === 1 ? '' : 's'}</td><td>${timeText(v.saved)} saved</td></tr>`).join('')}</table></div>` : ''}
       <div class="card"><h2>${icon('chart')}Time saved, last 30 days</h2>
         <svg class="bars" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Time saved per day">${bars}</svg>
         <div class="bars-axis"><span>${esc(core.formatDate(last30[0].d, 'MMM D'))}</span><span>Today</span></div>
@@ -2652,7 +2844,7 @@
   /* --------------------------------------------------------- starter packs */
 
   const STARTERS = {
-    servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve, follow up, call and voicemail notes, password reset, closing soon', list: [
+    servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve (fields and all), reply, follow up with a reminder, call timer, portal and article links', list: [
       ['snack', 'Hi [[%field(Caller/Requested for|first)]],\n\nThank you for contacting [[%me(team)]]. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n[[%me(name)]]'],
       ['snres', 'Hi [[%field(Caller/Requested for|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n[[%me(name)]]'],
       ['snfu', 'Hi [[%field(Caller/Requested for|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
@@ -2660,6 +2852,22 @@
       ['snvm', '[[%d(M/D/YYYY h:mm A)]] – Called [[%field(Caller/Requested for)]] and left a voicemail asking them to call back about [[%field(Number)]].'],
       ['snpw', '[[%set(Short description)]]Password reset\n[[%set(Description)]][[%field(Caller/Requested for)]] asked for a password reset. Identity checked by %how%. Password reset and the user was told how to sign in.'],
       ['sn3', 'Hi [[%field(Caller/Requested for|first)]],\n\nWe haven\'t heard back about [[%field(Number)]], so we\'ll close it in 3 business days, on [[%d(dddd, MMMM D|+3 business days)]]. Reply any time before then if you still need help.\n\nThanks,\n[[%me(name)]]'],
+      ['snreply', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nThanks for getting back to me. You said:\n[[%lastcomment|quote]]\n\n[[%c]]\n\nThanks,\n[[%me(name)]]', ['email']],
+      ['snresolveall', '[[%set(State)]]Resolved[[%set(Resolution code/Close code)]][[%choice(Resolution code|Solved (Permanently)|Solved (Work Around)|Solved Remotely (Permanently)|Not Solved (Not Reproducible))]][[%set(Resolution notes/Close notes)]][[%paragraph(What was done)]][[%set(Additional comments/Comments)]]Hi [[%field(Caller|first)]], this is resolved: [[%paragraph(What was done)]] If it comes back, just reply and the ticket will reopen.', ['incident']],
+      ['snboth', '[[%set(Work notes)]][[%paragraph(Work note)]][[%set(Additional comments/Comments)]]Hi [[%field(Caller/Requested for|first)]], [[%paragraph(Update for the customer)]]'],
+      ['snkb', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nThis article walks through it step by step: [[%kb(Article number|portal)]]\n\nLet me know if you get stuck.\n\nThanks,\n[[%me(name)]]', ['email']],
+      ['snstatus', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nYou can see the status of [[%field(Number)]] any time here: [[%portallink]]\n\nThanks,\n[[%me(name)]]', ['email']],
+      ['snwait', '[[%remind(3 business days|No reply yet on [[%field(Number)]])]]Hi [[%field(Caller/Requested for|first)]], I\'ve sent you a question about [[%field(Number)]]. Please reply when you can; I\'ll check back on [[%d(dddd|+3 business days)]].'],
+      ['sncallstart', '[[%timerstart]][[%d(M/D/YYYY h:mm A)]] – Calling [[%field(Caller/Requested for)]]'],
+      ['sncallend', 'Spoke with [[%field(Caller/Requested for)]] for [[%timerstop]]: %summary%'],
+      ['snp1', '[[%if(field:Priority=1)]]This is a priority 1 ticket, so I\'m working on it now and will update you every hour.[[%else]]I\'m working on it and will update you by [[%d(h:mm A|+4 hours)]].[[%endif]]', ['incident']],
+    ] },
+    snonboard: { name: 'ServiceNow onboarding', icon: 'user', blurb: 'New-hire RITMs and SCTASKs: start date, manager, location and shipping, read from the request', list: [
+      ['nhack', 'Hi [[%field(Requested for/To|first)]],\n\nI\'m setting up [[%field(New hire name/Employee name/Name of new hire)]]\'s equipment for their start on [[%d(dddd, MMMM D|from field Start date/Start Date)]]. The laptop will ship by [[%d(dddd, MMMM D|from field Start date -3 business days)]] to [[%field(Location/Shipping address/Office)]].\n\nThanks,\n[[%me(name)]]', ['ritm', 'sctask']],
+      ['nhship', 'Hi [[%field(Requested for/To|first)]],\n\nThe equipment for [[%field(New hire name/Employee name)]] shipped today. Tracking: [[%track(Tracking number)]]\n\nIt should arrive before their start on [[%d(dddd, MMMM D|from field Start date)]].\n\nThanks,\n[[%me(name)]]', ['ritm', 'sctask']],
+      ['nhnote', '[[%d(M/D/YYYY h:mm A)]] – Shipped [[%field(Model/Laptop model/Hardware)]] for [[%field(New hire name/Employee name)]] (start [[%d(M/D|from field Start date)]], manager [[%field(Manager)]]). Tracking [[%track(Tracking number)]].', ['sctask']],
+      ['nhmgr', 'Hi [[%field(Manager|first)]],\n\n[[%field(New hire name/Employee name|first)]]\'s accounts and laptop are on track for [[%d(dddd, MMMM D|from field Start date)]].[[%if(field:Start date)]][[%else]] (I couldn\'t find the start date on the request; can you confirm it?)[[%endif]]\n\nThanks,\n[[%me(name)]]', ['ritm', 'sctask']],
+      ['nhcheck', '[[%remind(1 business day|Check the laptop arrived for [[%field(New hire name/Employee name)]])]]Laptop shipped; I\'ll check tomorrow that it arrived.', ['sctask']],
     ] },
     onboarding: { name: 'IT onboarding', icon: 'user', blurb: 'Welcome email, accounts ready, laptop shipped, first-day checklist, temporary password', list: [
       ['obwelcome', 'Hi [[%input(New hire first name)]],\n\nWelcome to [[%me(company)]]! I\'m [[%me(first)]] from IT, and I\'ll help get you set up before your first day on [[%datefield(Start date|dddd, MMMM D)]].\n\nYour laptop will ship by [[%d(dddd, MMMM D|from Start date -3 business days)]]. If you have any questions before then, just reply to this email.\n\nThanks,\n[[%me(name)]]\n[[%me(title)]]'],
@@ -2692,9 +2900,9 @@
     let folder = data.folders.find((f) => f.name === st.name && !f.parentId);
     if (!folder) { folder = { id: 'f_' + store.uid(), name: st.name }; data.folders.push(folder); }
     let added = 0;
-    for (const [name, body] of st.list) {
+    for (const [name, body, tags] of st.list) {
       if (data.snippets.some((x) => x.name.toLowerCase() === name)) continue;
-      data.snippets.push({ id: store.uid(), name, body, folderId: folder.id, updated: Date.now() });
+      data.snippets.push({ id: store.uid(), name, body, folderId: folder.id, updated: Date.now(), ...(tags ? { tags } : {}) });
       added++;
     }
     await flush(`Before adding ${st.name} starter snippets`);
@@ -2780,10 +2988,15 @@
           ${row('[[%field(Caller|first)]]', 'Just part of it: <code>first</code> or <code>last</code> word (first or last name), <code>upper</code>, <code>lower</code> or <code>title</code> case')}
           ${row('[[%field(To|first)]]', 'In an email (like ServiceNow\'s ⋯ → Email), the first name of the person it\'s going to, from the To box: <code>dan.smith@company.com</code> or <code>Dan Smith &lt;dan.smith@…&gt;</code> gives <code>Dan</code>')}
           ${row('[[%field(Caller/Requested for|first)]]', 'Tries each field in turn and uses the first one that has something in it, so one snippet works on incidents (Caller) and on RITMs and SCTASKs (Requested for)')}
+          ${row('[[%lastcomment]]', 'The customer\'s latest reply from the ticket\'s activity; <code>|quote</code> quotes it')}
+          ${row('[[%portallink]]  [[%kb(KB0012345)]]', 'A service portal link to this ticket, and a knowledge article link')}
+          ${row('[[%if(field:Priority=1)]]…[[%endif]]', 'Only when a field matches; <code>[[%if(ticket=RITM)]]</code> for a ticket type')}
+          ${row('[[%remind(3 business days)]]  [[%timerstop]]', 'A follow-up reminder, and the call timer')}
+          ${row('Alt+Shift+K', 'Copies "INC0012345 · Printer jam · Dan Smith" for Teams. Tag snippets incident, ritm or sctask to see them first on those tickets')}
           ${row('[[%tab]]', 'Jumps to the next text box and keeps typing there, to fill several fields at once (for example Short description, then Description). Use the <b>Next field</b> button.')}
           ${row(data.settings.pickerHotkey || 'Ctrl+Shift+Space', 'Opens a searchable list of your snippets at the cursor, for when you can\'t remember an abbreviation')}
         </table>
-        <p style="margin-top:12px">Work notes and comments are plain text, so formatted snippets go in as words there. Email and knowledge articles keep the formatting.</p>
+        <p style="margin-top:12px">Work notes and comments are plain text, so formatted snippets go in as words there. Email and knowledge articles keep the formatting. Every code is on the <a href="#cheat" data-go="cheat">Cheat sheet</a>.</p>
         </div>
       <div class="card"><h2>${icon('package')}Starter snippets</h2>
         <p>Ready-made folders to start from. Edit them however you like; your own snippets aren't touched.</p>
@@ -2860,6 +3073,7 @@
       <div class="card"><h2>${icon('alert')}Where SnipHawk can't type</h2>
         <p>Password, email and number boxes don't allow it, and some editors that draw their own text (like Google Docs pages) ignore it. Code editors on sites like GitHub keep their own bracket handling, so auto-close pairs are skipped there.</p></div>`;
     $$('#help [data-starter]').forEach((b) => b.addEventListener('click', () => addStarter(b.dataset.starter)));
+    $$('#help [data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showView(a.dataset.go); }));
   }
 
   boot();
