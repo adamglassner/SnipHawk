@@ -1994,6 +1994,7 @@
       flush();
     });
     flag('#set-snbar', 'snBar');
+    $('#bar-reset').addEventListener('click', async () => { await chrome.storage.local.remove('sh_bar_pos'); toast('The SnipHawk bar goes back to the bottom-right corner (refresh the page)'); });
     flag('#set-snsubject', 'snSubject');
     $('#set-snsubjectfmt').addEventListener('change', (e) => { data.settings.snSubjectFormat = e.target.value.trim() || store.DEFAULT_SETTINGS.snSubjectFormat; e.target.value = data.settings.snSubjectFormat; flush(); });
     $('#set-snsummary').addEventListener('change', (e) => { data.settings.snSummary = e.target.value.trim() || store.DEFAULT_SETTINGS.snSummary; e.target.value = data.settings.snSummary; flush(); });

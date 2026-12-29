@@ -1067,7 +1067,11 @@
     const root = host.attachShadow({ mode: 'closed' });
     root.innerHTML = `<style>
       .w { font: 13px/1.35 "Segoe UI", system-ui, sans-serif; color: ${c.text}; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-      .pill { display: flex; align-items: center; gap: 6px; background: ${c.bg}; border: 1px solid ${c.border}; border-radius: 999px; padding: 5px 11px 5px 8px; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.18); font-weight: 600; user-select: none; }
+      .pill { display: flex; align-items: center; gap: 6px; background: ${c.bg}; border: 1px solid ${c.border}; border-radius: 999px; padding: 5px 11px 5px 8px; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.18); font-weight: 600; user-select: none; touch-action: none; }
+      .pill.dragging { cursor: grabbing; box-shadow: 0 10px 28px rgba(0,0,0,.28); }
+      .grip { color: ${c.text3}; font-size: 11px; letter-spacing: -2px; margin-right: 1px; cursor: grab; }
+      .w.down { flex-direction: column-reverse; }
+      .w.left { align-items: flex-start; }
       .pill:hover { border-color: ${c.accent}; }
       .dot { width: 10px; height: 10px; border-radius: 3px; background: ${c.accent}; }
       .x { margin-left: 4px; color: ${c.text3}; font-weight: 400; padding: 0 2px; }
@@ -1083,7 +1087,7 @@
       .btn { flex: 1; text-align: center; padding: 6px; border-radius: 8px; cursor: pointer; color: ${c.text2}; font-size: 12px; }
       .btn:hover { background: ${c.soft}; color: ${c.text}; }
       .empty { padding: 8px; color: ${c.text3}; font-size: 12px; }
-    </style><div class="w"><div class="panel"></div><div class="pill"><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
+    </style><div class="w"><div class="panel"></div><div class="pill" title="Click to open · drag to move"><span class="grip">⋮⋮</span><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
     const w = root.querySelector('.w');
     const panel = root.querySelector('.panel');
     const type = ticketTypeHere();
@@ -1102,7 +1106,58 @@
     bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); });
     root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
     panel.addEventListener('mousedown', (e) => e.preventDefault());
-    root.querySelector('.pill').addEventListener('click', (e) => {
+    // Drag the pill to move the bar anywhere; it stays there on this site (Settings → ServiceNow resets it).
+    const pill = root.querySelector('.pill');
+    const POS_KEY = 'sh_bar_pos';
+    const site = location.hostname;
+    const place = (right, bottom) => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const pw = pill.offsetWidth || 110, ph = pill.offsetHeight || 32;
+      right = Math.min(Math.max(4, right), Math.max(4, vw - pw - 4));
+      bottom = Math.min(Math.max(4, bottom), Math.max(4, vh - ph - 4));
+      // Open the list away from the edges: below the pill near the top, to the right near the left edge.
+      // The host is pinned on the pill's side, so opening the list never moves the pill.
+      const down = bottom > vh / 2;
+      const left = right > vw / 2;
+      w.classList.toggle('down', down);
+      w.classList.toggle('left', left);
+      if (down) { host.style.top = (vh - bottom - ph) + 'px'; host.style.bottom = 'auto'; }
+      else { host.style.bottom = bottom + 'px'; host.style.top = 'auto'; }
+      if (left) { host.style.left = (vw - right - pw) + 'px'; host.style.right = 'auto'; }
+      else { host.style.right = right + 'px'; host.style.left = 'auto'; }
+      return { right, bottom };
+    };
+    let pos = { right: 14, bottom: 14 };
+    chrome.storage.local.get(POS_KEY).then((r) => { const p = (r[POS_KEY] || {})[site]; if (p) pos = place(p.right, p.bottom); }).catch(() => {});
+    window.addEventListener('resize', () => { pos = place(pos.right, pos.bottom); });
+    let drag = null;
+    let dragged = false;
+    pill.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.x')) return;
+      drag = { x: e.clientX, y: e.clientY, right: pos.right, bottom: pos.bottom };
+      dragged = false;
+      pill.setPointerCapture(e.pointerId);
+    });
+    pill.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!dragged && Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (!dragged) { dragged = true; w.classList.remove('open'); pill.classList.add('dragging'); }
+      pos = place(drag.right - dx, drag.bottom - dy);
+    });
+    const endDrag = (e) => {
+      if (!drag) return;
+      drag = null;
+      pill.classList.remove('dragging');
+      try { pill.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (dragged) {
+        chrome.storage.local.get(POS_KEY).then((r) => { const all = r[POS_KEY] || {}; all[site] = pos; return chrome.storage.local.set({ [POS_KEY]: all }); }).catch(() => {});
+      }
+    };
+    pill.addEventListener('pointerup', endDrag);
+    pill.addEventListener('pointercancel', endDrag);
+    pill.addEventListener('click', (e) => {
+      if (dragged) { dragged = false; e.preventDefault(); return; }
       if (e.target.closest('.x')) { host.remove(); snBar = null; snBarHidden = true; return; }
       if (!w.classList.contains('open')) render();
       w.classList.toggle('open');
