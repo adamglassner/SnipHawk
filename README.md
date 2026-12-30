@@ -135,7 +135,7 @@ Needs TaskHawk 1.7 (and TaskHawk for ServiceNow 1.7 for the follow-up and strike
 | **Wrong-box guard** | Warns when something in **Additional comments (Customer visible)** looks internal ("work note", "internal", a password). |
 | **Spelling and tone check** | On customer comments and emails: typos (with *Fix typos*), ALL CAPS, !!!, harsh words, a missing greeting or sign-off. |
 | **Resolve checklist** | Setting State to Resolved or Closed lists what's still missing: resolution code, notes, required fields, a customer comment. |
-| **Copy rows from lists** | Tick rows in a ServiceNow list, then click *SnipHawk: copy N rows as a table* to paste into an email, Teams or Excel. |
+| **Copy rows from lists** | Tick rows in a ServiceNow list, then click *SnipHawk: copy N rows as a table* to paste into an email, Teams or Excel. On a ticket it's under Ticket tools → *Copy ticked rows as a table* (for related lists), and checkbox fields on the form don't count as rows. |
 | **Time worked** | `[[%timerstop]]` also fills the ticket's Time worked. |
 | **Button commands** | In the picker (`>`): Save, Update, Resolve, Post, go to Work notes or Additional comments. Each can get its own keyboard shortcut. |
 

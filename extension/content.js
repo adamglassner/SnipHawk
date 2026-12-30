@@ -1404,6 +1404,7 @@
           ['editnote', note ? 'Edit my note on this ticket' : 'Add a private note to this ticket', 'Only on this computer; shows on the bar whenever you open it'],
           ['eod', 'Copy the tickets I worked on today', 'For a handoff or a Teams update'],
           ['state', 'Change state', (() => { const v = findFieldValue('State', document.documentElement); return v ? 'Now: ' + v : statesFor(type).join(' · '); })()],
+          ['rows', 'Copy ticked rows as a table', (() => { const t = settings.snListCopy === false ? null : tickedRows()[0]; return t ? `${t.rows.length} row${t.rows.length === 1 ? '' : 's'} ticked: for email, Teams or Excel` : 'Tick rows in a related list below first'; })()],
           ['claude', 'Ask Claude about this ticket', 'Opens claude.ai with your question and the ticket\'s details typed in']]
           .map(([a, t, d]) => `<div class="it act1" data-a="${a}"><div class="fx"><b>${escHtml(t)}</b><span class="pv">${escHtml(d)}</span></div></div>`).join('')
         + '<div class="act"><div class="btn" data-a="back">Back</div></div>';
@@ -1586,6 +1587,7 @@
         else if (a === 'kb') kbDraft();
         else if (a === 'eod') endOfDayList(true);
         else if (a === 'claude') askClaude(document.documentElement);
+        else if (a === 'rows') copyTickedRows();
         return;
       }
       const stRow = e.target.closest('.it.st');
@@ -3385,17 +3387,28 @@
   /* ------------------------------------------------ copy ticked rows from a list */
 
   let listHost = null;
+  /** Is this table a list of records (not the form's own layout, which classic ServiceNow builds from tables)? */
+  function isListTable(tb) {
+    if (/\blist/i.test(tb.className) || tb.getAttribute('role') === 'grid') return true;
+    const head = tb.querySelector('thead tr') || null;
+    if (!head || head.querySelectorAll('th').length < 2) return false;
+    if (tb.querySelector('tbody label, tbody textarea, tbody select')) return false; // form fields: a form, not a list
+    const rows = [...tb.querySelectorAll('tbody tr')];
+    return rows.length > 0 && rows.every((tr) => { const cb = tr.querySelector('input[type="checkbox"]'); return !cb || [...tr.children].indexOf(cb.closest('td, th')) <= 1; });
+  }
   function tickedRows() {
     const out = [];
     walkDeep(document.documentElement, (tb) => {
-      if (tb.tagName !== 'TABLE' || !visible(tb)) return;
-      const rows = [...tb.querySelectorAll('tbody tr')].filter((tr) => { const cb = tr.querySelector('input[type="checkbox"]'); return (cb && cb.checked) || tr.getAttribute('aria-selected') === 'true'; });
+      if (tb.tagName !== 'TABLE' || !visible(tb) || !isListTable(tb)) return;
+      const rows = [...tb.querySelectorAll('tbody tr')].filter((tr) => { const cb = tr.querySelector('td:first-child input[type="checkbox"], td:nth-child(2) input[type="checkbox"]'); return (cb && cb.checked) || tr.getAttribute('aria-selected') === 'true'; });
       if (rows.length) out.push({ tb, rows });
     });
     return out;
   }
+  /** On a ticket the SnipHawk bar has it (Ticket tools); the floating button is for list pages. */
+  const onTicketForm = () => !!snBar || (looksLikeServiceNow() && !!ticketNumberHere() && !!findControl('Short description', document.documentElement));
   function onListTick() {
-    if (!active || settings.snListCopy === false || !looksLikeServiceNow()) return;
+    if (!active || settings.snListCopy === false || !looksLikeServiceNow() || onTicketForm()) return;
     setTimeout(() => {
       const t = tickedRows()[0];
       if (!t) { if (listHost) { listHost.remove(); listHost = null; } return; }
@@ -3416,7 +3429,7 @@
   }
   function copyTickedRows() {
     const t = tickedRows()[0];
-    if (!t) return;
+    if (!t) { flashNote('Tick some rows in a list first (like a related list at the bottom of the ticket).', 4500); return; }
     const headCells = [...(t.tb.querySelector('thead tr') || t.tb.querySelector('tr')).children];
     const cleanCell = (x) => (x ? (x.innerText || x.textContent || '').replace(/\s+/g, ' ').trim() : '');
     const keep = headCells.map((h, i) => ({ i, name: cleanCell(h) })).filter((h) => h.name && !h.name.match(/^(select|actions?)$/i));
