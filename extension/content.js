@@ -1789,6 +1789,7 @@
         if (!c) { missing.push(st.value); target = null; continue; }
         target = c;
       } else if (st.type === 'click') {
+        if (noSnButtons()) { missing.push(st.value + ' button (SnipHawk never presses ServiceNow buttons: Settings → ServiceNow)'); target = null; continue; }
         const b = findControl(st.value, cur, 'button');
         if (b) { b.click(); await sleep(150); } else missing.push(st.value + ' button');
         target = null;
@@ -2121,10 +2122,12 @@
       ['Clone into a new incident (ServiceNow)', () => cloneTicket()],
       ['Assign to me (ServiceNow)', () => assignToMe()],
       ...[...new Set([...TICKET_STATES.inc, ...TICKET_STATES.task])].map((st) => [`Set state: ${st} (ServiceNow)`, () => changeState(st)]),
-      ['Save (ServiceNow)', () => pressButton(['Save'])],
-      ['Update (ServiceNow)', () => pressButton(['Update'])],
-      ['Resolve (ServiceNow)', () => pressButton(['Resolve', 'Resolve Incident', 'Close Task', 'Close'])],
-      ['Post (ServiceNow)', () => pressButton(['Post', 'Post comment', 'Post work notes'])],
+      ...(settings.snNoButtons === true ? [] : [
+        ['Save (ServiceNow)', () => pressButton(['Save'])],
+        ['Update (ServiceNow)', () => pressButton(['Update'])],
+        ['Resolve (ServiceNow)', () => pressButton(['Resolve', 'Resolve Incident', 'Close Task', 'Close'])],
+        ['Post (ServiceNow)', () => pressButton(['Post', 'Post comment', 'Post work notes'])],
+      ]),
       ['Go to work notes (ServiceNow)', () => goToBox('Work notes')],
       ['Go to additional comments (ServiceNow)', () => goToBox('Additional comments')],
       ['Knowledge article draft from this ticket (ServiceNow)', () => kbDraft()],
@@ -3013,7 +3016,11 @@
   }
 
   /** Picker commands and shortcuts: press one of the ticket's buttons by its name. */
+  /** Settings → ServiceNow → "Never press ServiceNow buttons": SnipHawk only fills in fields there. */
+  function noSnButtons() { return settings.snNoButtons === true && looksLikeServiceNow(); }
+
   function pressButton(names, done) {
+    if (noSnButtons()) { flashNote(`SnipHawk doesn't press ServiceNow buttons (Settings → ServiceNow). Click ${names[0]} yourself.`, 4000); return false; }
     for (const n of names) {
       const b = findControl(n, document.documentElement, 'button');
       if (b) { b.click(); if (done) flashNote(done); return true; }

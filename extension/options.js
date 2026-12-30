@@ -2058,6 +2058,7 @@
     flag('#th-notes', 'thNotes');
     flag('#th-track', 'thTrack');
     flag('#set-snsaveres', 'snSaveResolution');
+    $('#set-snnobuttons').addEventListener('change', (e) => { data.settings.snNoButtons = e.target.checked; flush(); });
     $('#th-trackdays').addEventListener('change', (e) => { data.settings.thTrackDays = +e.target.value || 3; flush(); });
     $('#th-checklist').addEventListener('change', (e) => { data.settings.thChecklist = e.target.value.replace(/\r/g, '').trim(); flush(); });
     $('#set-snportal').addEventListener('change', (e) => {
@@ -2261,6 +2262,7 @@
     $('#th-track').checked = st.thTrack !== false;
     $('#th-trackdays').value = String(st.thTrackDays || 3);
     $('#set-snsaveres').checked = st.snSaveResolution !== false;
+    $('#set-snnobuttons').checked = st.snNoButtons === true;
     if (document.activeElement !== $('#th-checklist')) $('#th-checklist').value = st.thChecklist || '';
     renderTaskHawk();
     $('#set-snbar').checked = st.snBar !== false;

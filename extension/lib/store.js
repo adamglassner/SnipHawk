@@ -72,6 +72,7 @@
     privacyMode: false,     // screen-share mode: hide previews and My info
     goLinks: [],            // go links: [[name, url], ...] — "sh go name" in the address bar
     snBoxGuard: true,       // warn when something internal goes in a customer-visible comment
+    snNoButtons: false,     // 1.10.2: never press ServiceNow buttons (Save, Update, Resolve, Post, [[%click]]): only fill fields
     snResolveCheck: true,   // when State becomes Resolved/Closed, list what's still missing
     snToneCheck: true,      // spelling and tone check on customer-visible comments
     snSla: true,            // the SnipHawk bar turns orange/red as the SLA gets close

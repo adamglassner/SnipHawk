@@ -98,6 +98,10 @@ Works with Claude in your browser (claude.ai), on the page itself: no API key or
 | **Save as a template** | SnipHawk spots what changes from ticket to ticket (the person's name, ticket numbers, dates, emails, phone numbers, your own name) and swaps the ones you tick for fill-ins like `[[%field(Caller/Requested for\|first)]]`. It's also in the editor under More → *Make it a template*, for any snippet. |
 | **Ask Claude…** | In the picker (`>`), the right-click menu, or the ServiceNow bar's Ticket tools. Write your question, optionally with the ticket's details, and claude.ai opens with it typed in. You check it and press send. |
 
+### Never press ServiceNow buttons (1.10.2)
+
+Settings → ServiceNow → **Never press ServiceNow buttons**: SnipHawk only fills in fields on ServiceNow pages. The Save, Update, Resolve and Post commands are hidden, and `[[%click(…)]]` steps are skipped, so nothing changes on a ticket until you click a button yourself. SnipHawk never sends anything to ServiceNow in the background either way.
+
 ### New in 1.9: more with TaskHawk
 
 Needs TaskHawk 1.7 (and TaskHawk for ServiceNow 1.7 for the follow-up and strike parts), linked in Settings → TaskHawk.
