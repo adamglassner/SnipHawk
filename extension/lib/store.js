@@ -61,6 +61,10 @@
     thCalls: true,          // [[%timerstop]] logs the call as a done TaskHawk task
     thAutoDone: true,       // resolving a ticket with SnipHawk ticks off its TaskHawk tasks
     thPicker: true,         // TaskHawk tasks due today in the picker
+    thNotes: true,          // 1.9: private ticket notes also go on the ticket's TaskHawk task
+    thTrack: true,          // 1.9: [[%track]] in a ticket adds a "Confirm delivery" TaskHawk task
+    thTrackDays: 3,         // ...due this many business days later
+    snSaveResolution: true, // 1.9: offer to save resolution notes you typed as a snippet
     rememberAnswers: true,  // fill-in forms start with what you typed last time
     suggestSnippet: true,   // a suggested snippet when you click into a reply box
     expansionLog: true,     // keep your last 20 expansions (Recent expansions)

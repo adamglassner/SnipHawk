@@ -38,7 +38,7 @@
       const pending = (await chrome.storage.local.get('sh_pending_new')).sh_pending_new;
       await chrome.storage.local.remove('sh_pending_new');
       const fresh = pending && Date.now() - pending.time < 60000;
-      newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined);
+      newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined, fresh ? pending.tags : undefined);
       history.replaceState(null, '', location.pathname);
     } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights', 'cheat'].includes(hash)) {
       showView(hash);
@@ -440,7 +440,7 @@
     }).join('');
   }
 
-  async function newSnippet(body, name) {
+  async function newSnippet(body, name, tags) {
     let n = 1;
     while (data.snippets.some((s) => s.name === 'new' + (n > 1 ? n : ''))) n++;
     const s = {
@@ -449,6 +449,7 @@
       body: body || '',
       folderId: ['all', 'none', 'fav'].includes(folderFilter) || folderFilter.startsWith('tag:') ? null : folderFilter,
       updated: Date.now(),
+      ...(Array.isArray(tags) && tags.length ? { tags: tags.map(String).slice(0, 10) } : {}),
     };
     data.snippets.push(s);
     selectedId = s.id;
@@ -1393,6 +1394,9 @@
           { label: 'This ticket\'s finished tasks', value: '[[%tasks(done)]]' },
           { label: 'What I finished today', sub: 'From all your TaskHawk lists', value: '[[%donetoday]]' },
           { label: 'Tick off this ticket\'s tasks', value: '[[%taskdone]]' },
+          { label: 'Time spent on this ticket', sub: 'From TaskHawk\'s timer', value: '[[%timespent]]' },
+          { label: 'This week\'s report', sub: 'Tickets closed, still open, time worked', value: '[[%weekreport]]' },
+          { label: 'Tick off this strike', sub: 'Three-strike follow-ups from TaskHawk for ServiceNow', value: '[[%strikedone]]' },
           { label: 'Make the onboarding checklist', sub: 'The steps in Settings → TaskHawk', value: '[[%checklist(Onboarding)]]' },
         ] });
       if (!what) return;
@@ -2046,6 +2050,10 @@
     flag('#th-calls', 'thCalls');
     flag('#th-autodone', 'thAutoDone');
     flag('#th-picker', 'thPicker');
+    flag('#th-notes', 'thNotes');
+    flag('#th-track', 'thTrack');
+    flag('#set-snsaveres', 'snSaveResolution');
+    $('#th-trackdays').addEventListener('change', (e) => { data.settings.thTrackDays = +e.target.value || 3; flush(); });
     $('#th-checklist').addEventListener('change', (e) => { data.settings.thChecklist = e.target.value.replace(/\r/g, '').trim(); flush(); });
     $('#set-snportal').addEventListener('change', (e) => {
       data.settings.snPortal = e.target.value.trim().replace(/^\/+|\/+$/g, '') || 'sp';
@@ -2243,6 +2251,10 @@
     $('#th-calls').checked = st.thCalls !== false;
     $('#th-autodone').checked = st.thAutoDone !== false;
     $('#th-picker').checked = st.thPicker !== false;
+    $('#th-notes').checked = st.thNotes !== false;
+    $('#th-track').checked = st.thTrack !== false;
+    $('#th-trackdays').value = String(st.thTrackDays || 3);
+    $('#set-snsaveres').checked = st.snSaveResolution !== false;
     if (document.activeElement !== $('#th-checklist')) $('#th-checklist').value = st.thChecklist || '';
     renderTaskHawk();
     $('#set-snbar').checked = st.snBar !== false;
@@ -2606,6 +2618,9 @@
       ['[[%tasks]]', 'This ticket\'s TaskHawk tasks, ✓ done and ☐ open. Also (done), (open), and |inline for one line', '✓ Ordered laptop\n☐ Ship laptop'],
       ['[[%donetoday]]', 'What you ticked off in TaskHawk today. [[%donetoday(ServiceNow)]] for one list', '- INC0012345: Printer jam'],
       ['[[%taskdone]]', 'Ticks off this ticket\'s TaskHawk tasks', ''],
+      ['[[%timespent]]', 'Time on this ticket\'s TaskHawk timer (start it from the SnipHawk bar). Formats like [[%timer]]', '45 minutes'],
+      ['[[%weekreport]]', 'TaskHawk\'s weekly report: tickets closed, still open, time worked. [[%weekreport(14)]] for two weeks', 'Closed: 12 tickets (9 incidents, 3 catalog tasks)…'],
+      ['[[%strike]]  [[%strikedone]]', 'Three-strike follow-ups (TaskHawk for ServiceNow): which try this is, and tick off the current one', '2'],
       ['[[%checklist(Onboarding)]]', 'Adds your onboarding checklist (Settings → TaskHawk) as tasks, due dates from the Start date', ''],
       ['[[%remind(…)]]  [[%timerstop]]', 'Reminders become TaskHawk tasks, and stopped call timers are logged as done tasks (Settings → TaskHawk)', ''],
       ['Alt+Shift+N', 'Adds the ticket on screen to TaskHawk (also on the SnipHawk bar and right-click)', ''],
@@ -3002,7 +3017,7 @@
   /* --------------------------------------------------------- starter packs */
 
   const STARTERS = {
-    servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve (fields and all), reply, follow up with a reminder, call timer, portal and article links', list: [
+    servicenow: { name: 'ServiceNow', icon: 'layers', blurb: 'Acknowledge, resolve (fields and all), reply, follow up with a reminder, three-strike follow-ups, call timer, portal and article links', list: [
       ['snack', 'Hi [[%field(Caller/Requested for|first)]],\n\nThank you for contacting [[%me(team)]]. I\'ve received [[%field(Number)]] and I\'m looking into it now. I\'ll update you by [[%d(h:mm A|+4 hours)]].\n\nThanks,\n[[%me(name)]]'],
       ['snres', 'Hi [[%field(Caller/Requested for|first)]],\n\nI\'m resolving [[%field(Number)]]: %what-was-done%.\n\nIf the problem comes back, just reply to this message and the ticket will reopen.\n\nThanks,\n[[%me(name)]]'],
       ['snfu', 'Hi [[%field(Caller/Requested for|first)]], following up on [[%field(Number)]] ([[%field(Short description)]]). %question%'],
@@ -3021,6 +3036,11 @@
       ['snprogress', 'Hi [[%field(To/Caller/Requested for|first)]],\n\nHere\'s where [[%field(Number)]] stands:\n[[%tasks]]\n\nThanks,\n[[%me(name)]]', ['email']],
       ['sneod', 'Done today:\n[[%donetoday]]'],
       ['sntask', '[[%task(Follow up with [[%field(Caller/Requested for|first)]]|2 business days)]]I\'ll follow up on [[%d(dddd|+2 business days)]].'],
+      ['snstrike1', '[[%strikedone]][[%set(Additional comments/Comments)]]Hi [[%field(Caller/Requested for|first)]], I\'m trying to reach you about [[%field(Number)]] ([[%field(Short description)]]). Please reply here or call me at [[%me(phone)]] when you can. (First try)', ['strike1']],
+      ['snstrike2', '[[%strikedone]][[%set(Additional comments/Comments)]]Hi [[%field(Caller/Requested for|first)]], following up again on [[%field(Number)]]. I still need to hear from you to keep working on it. Please reply or call me at [[%me(phone)]]. (Second try)', ['strike2']],
+      ['snstrike3', '[[%strikedone]][[%set(Additional comments/Comments)]]Hi [[%field(Caller/Requested for|first)]], this is my last try reaching you about [[%field(Number)]]. If I don\'t hear back by [[%d(dddd, MMMM D|+2 business days)]], I\'ll resolve the ticket. You can reply any time to reopen it. (Third try)', ['strike3']],
+      ['snquiet', 'Hi [[%field(Caller/Requested for|first)]], checking in on [[%field(Number)]] ([[%field(Short description)]]). Is this still a problem, or can I close it?', ['followup']],
+      ['snweek', '[[%weekreport]]'],
       ['snp1', '[[%if(field:Priority=1)]]This is a priority 1 ticket, so I\'m working on it now and will update you every hour.[[%else]]I\'m working on it and will update you by [[%d(h:mm A|+4 hours)]].[[%endif]]', ['incident']],
     ] },
     snonboard: { name: 'ServiceNow onboarding', icon: 'user', blurb: 'New-hire RITMs and SCTASKs: start date, manager, location and shipping, read from the request', list: [

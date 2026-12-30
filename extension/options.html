@@ -251,6 +251,14 @@
               <div><b>Due today in the picker</b><small>The snippet picker lists TaskHawk tasks due today; pick one to open its ticket.</small></div>
               <label class="switch"><input type="checkbox" id="th-picker"><span class="track"></span></label>
             </div>
+            <div class="row">
+              <div><b>Ticket notes go to TaskHawk</b><small>Your private note on a ticket is also saved on its TaskHawk task, so it shows on your other PCs. A note written there shows on the SnipHawk bar here.</small></div>
+              <label class="switch"><input type="checkbox" id="th-notes"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Confirm-delivery tasks</b><small>A tracking number from <code>[[%track(…)]]</code> in a ticket adds "Confirm delivery" to TaskHawk, due this many business days later, with the tracking link.</small></div>
+              <div style="display:flex;gap:10px;align-items:center"><select class="input" id="th-trackdays" style="width:auto"><option value="1">1 day</option><option value="2">2 days</option><option value="3">3 days</option><option value="5">5 days</option><option value="7">7 days</option></select><label class="switch"><input type="checkbox" id="th-track"><span class="track"></span></label></div>
+            </div>
             <div class="row col">
               <div><b>Onboarding checklist</b><small>One step per line, with when it's due from the request's Start date: <code>Ship laptop | -3 business days</code>. Made from a RITM or SCTASK with the SnipHawk bar, the picker (&gt; commands), or <code>[[%checklist(Onboarding)]]</code>.</small></div>
               <textarea class="input" id="th-checklist" rows="6" style="font-family: ui-monospace, Consolas, monospace; font-size: 12.5px"></textarea>
@@ -270,6 +278,10 @@
             <div class="row">
               <div><b>Checklist when you resolve</b><small>Setting State to Resolved or Closed lists what's still missing: resolution code, notes, required fields.</small></div>
               <label class="switch"><input type="checkbox" id="set-snresolve"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Offer to save resolution notes</b><small>When you resolve or close a ticket with resolution notes you typed yourself, SnipHawk offers to save them as a snippet, tagged with the ticket type.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snsaveres"><span class="track"></span></label>
             </div>
             <div class="row">
               <div><b>SLA countdown on the SnipHawk bar</b><small>The bar's dot turns orange an hour before the SLA is due and red 15 minutes before or once breached.</small></div>

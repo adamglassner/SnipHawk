@@ -4,6 +4,8 @@
  */
 // Chrome/Edge load the libraries here; Firefox lists them in manifest background.scripts.
 if (typeof importScripts === 'function') importScripts('lib/extras.js', 'lib/core.js', 'lib/store.js', 'lib/packs.js');
+const MAIL_PAGES = ['https://outlook.office.com/*', 'https://outlook.office365.com/*', 'https://outlook.live.com/*', 'https://outlook.cloud.microsoft/*', 'https://teams.microsoft.com/*', 'https://teams.live.com/*', 'https://teams.cloud.microsoft/*'];
+
 
 const { core, store, packs } = self.SH;
 const MENU_LIMIT = 60;
@@ -217,6 +219,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'thUnlink') { chrome.storage.local.remove('sh_taskhawk').then(() => reply({ ok: true })); return true; }
   if (msg.type === 'thTask') { thAddTask(msg.task || {}).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'thAll') { thAll(msg.query || {}).then(reply, (e) => reply({ error: String(e.message || e), list: [] })); return true; }
+  if (msg.type === 'thEdit') { thEdit(String(msg.id || ''), msg.body || {}).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
+  if (msg.type === 'thReport') { thReport(msg.days).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
+  if (msg.type === 'thTemplates') { thTemplates().then(reply, (e) => reply({ error: String(e.message || e), list: [] })); return true; }
+  if (msg.type === 'thApply') { thApply(msg.body || {}).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'thComplete') { thComplete(String(msg.label || '')).then(reply, (e) => reply({ error: String(e.message || e) })); return true; }
   if (msg.type === 'openOptions') {
     const url = chrome.runtime.getURL('options.html' + (msg.hash || ''));
@@ -277,12 +283,15 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'ticket-task', title: 'SnipHawk: add this ticket to TaskHawk', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'copy-ticket', title: 'SnipHawk: copy ticket summary', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'copy-fields', title: 'SnipHawk: copy ticket fields…', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
+  // 1.9: a TaskHawk task from an email or a Teams message, linking back to it
+  chrome.contextMenus.create({ id: 'mail-task', title: 'SnipHawk: make a TaskHawk task from this', contexts: ['page', 'selection', 'link', 'frame'], documentUrlPatterns: MAIL_PAGES });
   chrome.contextMenus.create({ id: 'pause', title: (await isPaused()) ? 'SnipHawk: turn back on' : 'SnipHawk: pause for an hour', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'block-site', title: 'SnipHawk: turn off on this site', contexts: ['page', 'frame'] });
 }
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
+  if (id === 'mail-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'mailTask', selection: info.selectionText || '', link: info.linkUrl || '' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'ticket-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'pin-selection' && info.selectionText) { await pinClip(info.selectionText); if (tab) chrome.tabs.sendMessage(tab.id, { type: 'note', text: 'Pinned. Find it in the picker under # and in the toolbar button.' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'paste-plain' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'pastePlain' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError); return; }
@@ -587,6 +596,35 @@ async function thComplete(label) {
   if (!label) return { completed: 0 };
   const r = await thCall('POST', 'complete?label=' + encodeURIComponent(label));
   return r.status === 200 ? { completed: (r.body && r.body.completed) || 0 } : { error: (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
+}
+
+/** 1.9: notes, ticking off and the timer on any task (TaskHawk 1.7+). body: { notes?, completed?, timer: 'start'|'stop' } */
+async function thEdit(id, body) {
+  if (!id) return { error: 'No task.' };
+  const r = await thCall('PATCH', 'task/' + encodeURIComponent(id), body);
+  if (r.status === 200) return { ok: true, task: r.body };
+  if (r.status === 404 && !(r.body && r.body.error)) return { error: 'Update TaskHawk to 1.7 or newer for this.' };
+  return { error: (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
+}
+
+/** The weekly report from TaskHawk (tickets closed, still open, time worked). */
+async function thReport(days) {
+  const r = await thCall('GET', 'report' + (days ? '?days=' + encodeURIComponent(days) : ''));
+  if (r.status === 200 && r.body) return { text: String(r.body.text || '') };
+  return { error: r.status === 404 ? 'Update TaskHawk to 1.7 or newer for the weekly report.' : (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
+}
+
+/** TaskHawk's checklist templates: [{ name, tasks }]. */
+async function thTemplates() {
+  const r = await thCall('GET', 'templates');
+  return { list: r.status === 200 && Array.isArray(r.body) ? r.body : [] };
+}
+
+/** A new list from a TaskHawk template. body: { name, list?, start ("YYYY-MM-DD")?, label?, url? } */
+async function thApply(body) {
+  const r = await thCall('POST', 'templates/apply', body);
+  if (r.status === 200 && r.body) return { ok: true, ...r.body };
+  return { error: (r.body && r.body.error) || 'TaskHawk answered ' + r.status };
 }
 
 /* ---------------------------------------------- call timer and reminders */

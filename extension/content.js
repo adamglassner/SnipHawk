@@ -291,6 +291,11 @@
       doneToday: async () => { const r = await bg({ type: 'thAll', query: { done: 'today' } }); return (r && r.list) || []; },
       taskDone: () => completeTicketTasks(true),
       checklist: (name) => makeChecklist(name, el),
+      timeSpent: async () => { const st = await ticketTaskState(); return st.main ? (st.main.time_spent || 0) * 1000 : 0; },
+      weekReport: async (days) => { const r = await bg({ type: 'thReport', days }); if (r && r.error) { thProblem(r); return ''; } return (r && r.text) || ''; },
+      strike: async () => { const st = await ticketTaskState(); return st.strike ? st.strike.n : 0; },
+      strikeDone: () => strikeDone(true),
+      trackTask: (num, t) => trackingTask(num, t),
       qrImage: (text) => qrPng(text),
       remind: (at, note) => new Promise((r) => {
         const rec = { number: ticketNumberHere(), title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })() };
@@ -983,6 +988,87 @@
     if (res && res.ok) flashNote('Logged in TaskHawk: ' + title);
   }
 
+  /* ------------------------------------- 1.9: this ticket in TaskHawk (follow up, strikes, timer) */
+
+  /**
+   * What TaskHawk knows about the ticket on screen: main (the ticket's own task, from TaskHawk for ServiceNow
+   * or SnipHawk), strike (the open three-strike task, { n, task }), list (all its tasks).
+   */
+  let taskStateCache = { at: 0, number: '', value: null };
+  async function ticketTaskState(fresh) {
+    const number = looksLikeServiceNow() ? ticketNumberHere() : '';
+    const empty = { main: null, strike: null, list: [] };
+    if (!number) return empty;
+    if (!fresh && taskStateCache.number === number && Date.now() - taskStateCache.at < 8000 && taskStateCache.value) return taskStateCache.value;
+    const r = await bg({ type: 'thAll', query: { label: number } });
+    const list = (r && r.list) || [];
+    const id = (t) => String(t.link_id || '');
+    const main = list.find((t) => id(t).startsWith('sn:') && !t.deleted) || list.find((t) => id(t) === 'sh:ticket:' + number && !t.deleted) || null;
+    const strikes = list.filter((t) => id(t).startsWith('sn-strike:') && !t.completed && !t.deleted)
+      .map((t) => ({ n: +(id(t).split(':').pop()) || 1, task: t })).sort((a, b) => a.n - b.n);
+    const value = { main, strike: strikes[0] || null, list };
+    taskStateCache = { at: Date.now(), number, value };
+    return value;
+  }
+
+  /** [[%strikedone]] or the bar's Done: ticks off the current three-strike task. TaskHawk for ServiceNow makes the next. */
+  async function strikeDone(loud) {
+    const st = await ticketTaskState(true);
+    if (!st.strike) { if (loud) flashNote('No open strike for this ticket.'); return false; }
+    const res = await bg({ type: 'thEdit', id: st.strike.task.id, body: { completed: true } });
+    if (thProblem(res)) return false;
+    taskStateCache.at = 0;
+    if (loud) flashNote(`Strike ${st.strike.n} of 3 done.` + (st.strike.n < 3 ? ' TaskHawk for ServiceNow adds the next one in 2 business days.' : ' If there\'s still no answer, resolve the ticket.'), 4200);
+    return true;
+  }
+
+  /** The bar's timer button: TaskHawk's timer on the ticket's task (made if it isn't there yet). */
+  async function toggleTicketTimer() {
+    let st = await ticketTaskState(true);
+    if (!st.main) {
+      const made = await ticketToTask();
+      if (!made) return null;
+      st = await ticketTaskState(true);
+      if (!st.main) return null;
+    }
+    const res = await bg({ type: 'thEdit', id: st.main.id, body: { timer: st.main.timing ? 'stop' : 'start' } });
+    if (thProblem(res)) return null;
+    taskStateCache.at = 0;
+    const t = res.task || {};
+    flashNote(t.timing ? 'Timing this ticket in TaskHawk' : 'Time on this ticket: ' + core.humanDuration((t.time_spent || 0) * 1000));
+    return t;
+  }
+
+  /** Private notes also go on the ticket's TaskHawk task, so they follow you to your other PCs (Settings → TaskHawk). */
+  async function noteToTaskHawk(number, text, before = '') {
+    if (settings.thNotes === false) return;
+    const st = await ticketTaskState(true);
+    if (!st.main) return;
+    const all = (await chrome.storage.local.get('sh_ticket_notes')).sh_ticket_notes || {};
+    const theirs = String(st.main.notes || '');
+    // Replace what SnipHawk put there last time; keep anything else written in TaskHawk.
+    if (theirs === text) return;
+    let notes = theirs && theirs !== before ? (before && theirs.includes(before) ? theirs.replace(before, text) : (text ? theirs + '\n\n' + text : theirs)) : text;
+    notes = notes.trim();
+    const res = await bg({ type: 'thEdit', id: st.main.id, body: { notes } });
+    if (res && res.ok && all[number]) { all[number].pushed = text; await chrome.storage.local.set({ sh_ticket_notes: all }); }
+  }
+
+  /** [[%track(…)]] inside a ticket: a "Confirm delivery" task, due a few business days out, with the tracking link. */
+  const trackedNow = new Set();
+  async function trackingTask(num, t) {
+    if (settings.thTrack === false || !looksLikeServiceNow()) return;
+    const number = ticketNumberHere();
+    if (!number || trackedNow.has(num)) return;
+    trackedNow.add(num);
+    const days = Math.max(1, +settings.thTrackDays || 3);
+    const due = core.shiftDate(new Date(), `+${days} business days`, settings.holidays || []);
+    due.setHours(0, 0, 0, 0);
+    const who = findFieldValue('New hire name', document.documentElement) || findFieldValue('Requested for', document.documentElement) || findFieldValue('Caller', document.documentElement) || '';
+    const res = await bg({ type: 'thTask', task: { id: 'sh:track:' + num, title: `${number}: Confirm delivery${who ? ' to ' + who : ''} (${t.carrier} ${num})`, due: due.getTime(), time: false, label: number, url: t.url, notes: `Tracking: ${t.url}\nTicket: ${topUrl()}` } });
+    if (res && res.ok && res.created) flashNote(`Added to TaskHawk: confirm delivery by ${core.formatDate(due, 'dddd')}`, 3200);
+  }
+
   /**
    * The checklist from Settings → TaskHawk as tasks for this ticket, with due dates counted from its Start date:
    * each line is "Step | -3 business days" (or just "Step").
@@ -996,9 +1082,21 @@
       start = v && core.parseFieldDate(v);
       if (start) break;
     }
-    const lines = String(settings.thChecklist || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-    if (!lines.length) { flashNote('Add your checklist in SnipHawk → Settings → TaskHawk.'); return 0; }
     const list = (name || 'Onboarding') + (who ? ': ' + who : number ? ': ' + number : '');
+    // 1.9: a TaskHawk checklist template by that name wins (TaskHawk › ⋯ › Save as a template)
+    const tpls = await bg({ type: 'thTemplates' });
+    const want = (name || 'Onboarding').toLowerCase();
+    const tpl = ((tpls && tpls.list) || []).find((x) => String(x.name).toLowerCase() === want);
+    if (tpl) {
+      const pad = (n) => String(n).padStart(2, '0');
+      const s0 = start || new Date();
+      const res = await bg({ type: 'thApply', body: { name: tpl.name, list, start: `${s0.getFullYear()}-${pad(s0.getMonth() + 1)}-${pad(s0.getDate())}`, label: number, url: number ? topUrl() : '' } });
+      if (thProblem(res)) return 0;
+      flashNote(`Added ${res.added} tasks to TaskHawk from your “${tpl.name}” template (${res.list})` + (start ? '' : ' — no start date found, so dates count from today'), 4200);
+      return res.added || 0;
+    }
+    const lines = String(settings.thChecklist || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!lines.length) { flashNote('Add your checklist in SnipHawk → Settings → TaskHawk, or save a list as a template in TaskHawk.'); return 0; }
     let made = 0;
     for (const [i, line] of lines.entries()) {
       const [step, off = ''] = line.split('|').map((x) => x.trim());
@@ -1236,6 +1334,15 @@
       .btn.sla { cursor: default; color: ${c.text}; font-weight: 600; }
       .btn.pri { flex: 1.7; white-space: nowrap; background: ${c.accent}; color: #fff; font-weight: 600; }
       .btn.pri:hover { background: ${c.accent}; color: #fff; filter: brightness(1.08); }
+      .chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px; }
+      .chip { font-size: 11.5px; padding: 4px 9px; border-radius: 999px; background: ${c.soft}; color: ${c.text2}; display: flex; gap: 6px; align-items: center; }
+      .chip.stale { background: #fef3c7; color: #92400e; }
+      .chip.strike { background: #ede9fe; color: #4c1d95; }
+      .chip.time { cursor: pointer; }
+      .chip.time:hover { color: ${c.text}; }
+      .chip.time.on { background: ${c.accent}; color: #fff; }
+      .chip .cb { cursor: pointer; font-weight: 700; text-decoration: underline; }
+      .dot.stale { box-shadow: 0 0 0 2px ${c.bg}, 0 0 0 3.5px #f59e0b; }
     </style><div class="w"><div class="panel"></div><div class="pill" title="Click to open · drag to move"><span class="grip">⋮⋮</span><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
     const w = root.querySelector('.w');
     const panel = root.querySelector('.panel');
@@ -1244,11 +1351,21 @@
     const number = ticketNumberHere();
     let note = '';
     let sameWho = [];
+    let thLinked = false;
+    let thState = { main: null, strike: null, list: [] };
+    let noteFromTh = false;
     const loadExtras = async () => {
       note = number ? await ticketNote(number) : '';
+      if (thLinked && number) {
+        thState = await ticketTaskState(true).catch(() => thState);
+        // A note written on another PC comes back through TaskHawk
+        noteFromTh = !note && !!(thState.main && thState.main.notes);
+        if (noteFromTh) note = String(thState.main.notes);
+      }
       const who = findFieldValue('Caller', document.documentElement) || findFieldValue('Requested for', document.documentElement) || '';
       sameWho = who ? (await recentTickets()).filter((t) => t.number !== number && t.who && t.who.toLowerCase() === who.toLowerCase()).slice(0, 5) : [];
       root.querySelector('.dot').classList.toggle('has-note', !!note);
+      root.querySelector('.dot').classList.toggle('stale', !note && !!(thState.main && (thState.main.stale || thState.strike)));
     };
     loadExtras();
     let slaText = '';
@@ -1263,7 +1380,17 @@
     };
     setTimeout(slaTick, 500);
     const slaTimer = setInterval(() => { if (!host.isConnected) clearInterval(slaTimer); else slaTick(); }, 60000);
-    const extrasHtml = () => (note ? `<div class="note" data-a="note" title="Your private note (only on this computer). Click to edit.">📝 ${escHtml(note)}</div>` : '')
+    const fmtDue = (d) => { if (!d) return ''; const x = new Date(d + 'T00:00'); const t = new Date(); t.setHours(0, 0, 0, 0); const days = Math.round((x - t) / 86400000); return days < 0 ? 'overdue' : days === 0 ? 'due today' : days === 1 ? 'due tomorrow' : 'due ' + core.formatDate(x, 'ddd'); };
+    const statusHtml = () => {
+      if (!thLinked) return '';
+      const m = thState.main, st = thState.strike;
+      const bits = [];
+      if (st) bits.push(`<div class="chip strike"><b>Strike ${st.n} of 3</b> ${escHtml(fmtDue(st.task.due_date))}<span class="cb" data-a="strikedone">Done</span></div>`);
+      if (m && m.stale) bits.push(`<div class="chip stale" title="No change in ServiceNow for ${m.quiet_days} business days">Quiet ${m.quiet_days} business day${m.quiet_days === 1 ? '' : 's'} · time to follow up</div>`);
+      bits.push(`<div class="chip time${m && m.timing ? ' on' : ''}" data-a="timer" title="TaskHawk's timer on this ticket">${m && m.timing ? '■ Stop timer' : '▶ Start timer'}${m && m.time_spent ? ' · ' + escHtml(core.humanDuration(m.time_spent * 1000)) : ''}</div>`);
+      return `<div class="chips">${bits.join('')}</div>`;
+    };
+    const extrasHtml = () => statusHtml() + (note ? `<div class="note" data-a="note" title="${noteFromTh ? 'From the ticket\'s task in TaskHawk' : 'Your private note'}. Click to edit.">📝 ${escHtml(note)}</div>` : '')
       + (sameWho.length ? `<div class="h">Also from ${escHtml(sameWho[0].who)}</div>` + sameWho.map((t) => `<div class="it tk" data-url="${escHtml(t.url)}"><span class="ab">${escHtml(t.number)}</span><span class="pv">${escHtml(t.short || '')}${t.state ? ' · ' + escHtml(t.state) : ''}</span></div>`).join('') : '');
     const renderTools = () => {
       panel.classList.remove('wide');
@@ -1287,13 +1414,19 @@
     };
     const render = () => {
       panel.classList.remove('wide');
-      const forType = activeSnippets.filter((x) => forTicketType(x, type));
-      const fav = activeSnippets.filter((x) => x.favorite && !forType.includes(x));
+      // 1.9: a waiting ticket puts its strike snippets first; a quiet one its follow-up snippets
+      const tagged = (x, ...want) => (x.tags || []).some((t) => want.includes(String(t).toLowerCase()));
+      const st = thState.strike;
+      const firstTitle = st ? `Strike ${st.n} of 3` : thState.main && thState.main.stale ? 'Follow up' : '';
+      const first = st ? activeSnippets.filter((x) => tagged(x, 'strike' + st.n, 'strike')) : thState.main && thState.main.stale ? activeSnippets.filter((x) => tagged(x, 'followup', 'follow up', 'follow-up')) : [];
+      const forType = activeSnippets.filter((x) => forTicketType(x, type) && !first.includes(x));
+      const fav = activeSnippets.filter((x) => x.favorite && !forType.includes(x) && !first.includes(x));
       const item = (x) => `<div class="it" data-id="${escHtml(x.id)}"><span class="ab">${escHtml(x.name)}</span><span class="pv">${(x.private && settings.pinHash) || settings.privacyMode ? '••••••' : escHtml(core.humanize(x.body, lookup).replace(/\s+/g, ' ').slice(0, 70))}</span></div>`;
       const label = type ? type.toUpperCase() : 'this ticket';
-      panel.innerHTML = extrasHtml() + (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
+      panel.innerHTML = extrasHtml() + (first.length ? `<div class="h">${escHtml(firstTitle)}</div>` + first.slice(0, 6).map(item).join('') : '')
+        + (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
         + (fav.length ? '<div class="h">Favorites</div>' + fav.slice(0, 10).map(item).join('') : '')
-        + (!forType.length && !fav.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
+        + (!forType.length && !fav.length && !first.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
         + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="fields">Copy fields…</div><div class="btn" data-a="copy">Copy summary</div></div>'
         + '<div class="act"><div class="btn" data-a="tools">Ticket tools…</div>' + (slaText ? `<div class="btn sla" title="From the ticket's SLA">${escHtml(slaText)}</div>` : '') + '</div>'
         + (thLinked ? '<div class="act"><div class="btn" data-a="task">Add to TaskHawk</div>' + (/^(ritm|sctask|req)$/.test(type) ? '<div class="btn" data-a="checklist">Onboarding checklist</div>' : '<div class="btn" data-a="done">Tick off its tasks</div>') + '</div>' : '');
@@ -1354,8 +1487,7 @@
     });
     openFieldsHere = () => { render(); w.classList.add('open'); renderFields(); };
 
-    let thLinked = false;
-    bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); });
+    bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); if (thLinked) loadExtras(); });
     root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
     panel.addEventListener('mousedown', (e) => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
     // Drag the pill to move the bar anywhere; it stays there on this site (Settings → ServiceNow resets it).
@@ -1421,6 +1553,14 @@
       if (seg) { fmt = seg.dataset.f; panel.querySelectorAll('.seg div').forEach((d) => d.classList.toggle('on', d === seg)); return; }
       if (btn && btn.dataset.a === 'fields') { renderFields(); return; }
       if (btn && btn.dataset.a === 'tools') { renderTools(); return; }
+      const chip = e.target.closest('[data-a="timer"], [data-a="strikedone"]');
+      if (chip) {
+        if (chip.dataset.a === 'timer') { chip.textContent = '…'; await toggleTicketTimer(); }
+        else await strikeDone(true);
+        await loadExtras();
+        render();
+        return;
+      }
       if (btn && btn.dataset.a === 'savenote') { await saveTicketNote(number, panel.querySelector('.nt').value); await loadExtras(); render(); return; }
       if (btn && btn.dataset.a === 'delnote') { await saveTicketNote(number, ''); await loadExtras(); render(); return; }
       const tool = e.target.closest('.act1, .note');
@@ -2979,6 +3119,129 @@
   }
   window.addEventListener('change', onSnChange, true);
 
+  /* ------------------------------ 1.9: resolution notes you typed → offer to save them as a snippet */
+
+  const RES_KEY = 'sh_resolution_offer';
+  function onResolveClick(e) {
+    if (!active || settings.snSaveResolution === false || !looksLikeServiceNow()) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    const btn = path.find((n) => n && n.nodeType === 1 && (n.tagName === 'BUTTON' || n.getAttribute('role') === 'button' || (n.tagName === 'INPUT' && /^(submit|button)$/i.test(n.type))));
+    if (!btn) return;
+    const label = (btn.getAttribute('aria-label') || btn.getAttribute('title') || btn.value || btn.textContent || '').trim();
+    if (!/^(resolve|resolve incident|close|close task|close complete|close incomplete|update|save)$/i.test(label)) return;
+    const notes = (findFieldValue('Resolution notes', document.documentElement) || findFieldValue('Close notes', document.documentElement) || '').trim();
+    const state = findFieldValue('State', document.documentElement) || '';
+    if (!/^(resolve|close)/i.test(label) && !/resolved|closed|complete/i.test(state)) return;
+    const offer = resolutionOffer(notes);
+    if (!offer) return;
+    const rec = { text: notes, type: ticketTypeHere() || '', number: ticketNumberHere() || '', time: Date.now(), hash: core.hash(notes) };
+    chrome.storage.local.set({ [RES_KEY]: rec }).catch(() => {});
+    // The page often reloads after Resolve; the offer shows again on the next page if it went away.
+    setTimeout(() => showResolutionOffer(rec), 400);
+  }
+
+  /** Long enough, typed by hand (not one of your snippets), and not offered before. */
+  function resolutionOffer(notes) {
+    if (notes.length < 60) return false;
+    const plain = (b) => String(b || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/%[\w -]+%/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    const n = notes.replace(/\s+/g, ' ').toLowerCase();
+    for (const x of activeSnippets) {
+      const p = plain(x.body);
+      for (const part of p.split(/\s{2,}|[.!?]\s/).filter((q) => q.length >= 30)) if (n.includes(part.slice(0, 60))) return false;
+    }
+    return true;
+  }
+
+  let resShown = '';
+  async function showResolutionOffer(rec) {
+    if (!rec || resShown === rec.hash || window !== window.top) return;
+    const seen = (await chrome.storage.local.get('sh_resolution_seen')).sh_resolution_seen || [];
+    if (seen.includes(rec.hash)) return;
+    resShown = rec.hash;
+    const done = async (save) => {
+      host.remove();
+      await chrome.storage.local.set({ sh_resolution_seen: [...seen, rec.hash].slice(-200) });
+      await chrome.storage.local.remove(RES_KEY);
+      if (!save) return;
+      const tag = { inc: 'incident', ritm: 'ritm', sctask: 'sctask', req: 'request', chg: 'change', prb: 'problem' }[rec.type] || rec.type;
+      const words = rec.text.replace(/[^\w\s]/g, ' ').toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^(that|this|with|from|have|were|the|and|user|they|their|issue|resolved|ticket)$/.test(w)).slice(0, 2);
+      await chrome.storage.local.set({ sh_pending_new: { body: rec.text, name: 'fix' + (words.length ? '-' + words.join('-') : ''), tags: tag ? [tag, 'resolution'] : ['resolution'], time: Date.now() } });
+      report('openOptions', { hash: '#new' });
+    };
+    const c = palette(window);
+    const host = document.createElement('sniphawk-note');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; right: 16px; bottom: ' + (document.querySelector('sniphawk-bar') ? 58 : 16) + 'px;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>.n{font:13px/1.4 "Segoe UI",system-ui,sans-serif;background:${c.bg};color:${c.text};border:1px solid ${c.border};border-left:3px solid ${c.accent};border-radius:10px;padding:10px 12px;box-shadow:0 10px 30px rgba(0,0,0,.25);width:340px;}
+      .q{color:${c.text2};font-size:12px;margin:4px 0 8px;max-height:54px;overflow:hidden}.r{display:flex;gap:8px;justify-content:flex-end}
+      .b{padding:5px 11px;border-radius:8px;cursor:pointer;font-weight:600;font-size:12.5px}.b.p{background:${c.accent};color:#fff}.b.s{color:${c.text2}}.b.s:hover{background:${c.soft}}</style>
+      <div class="n"><b>Save these resolution notes as a snippet?</b><div class="q"></div><div class="r"><span class="b s" data-a="no">No thanks</span><span class="b p" data-a="yes">Save as snippet</span></div></div>`;
+    root.querySelector('.q').textContent = rec.text.slice(0, 200);
+    root.addEventListener('click', (e) => { const b = e.target.closest('.b'); if (b) done(b.dataset.a === 'yes'); });
+    (document.body || document.documentElement).appendChild(host);
+    setTimeout(() => { if (host.isConnected) host.remove(); }, 20000);
+  }
+  window.addEventListener('click', onResolveClick, true);
+  // Shown again on the page after Resolve (within 10 minutes)
+  setTimeout(async () => {
+    if (!active || window !== window.top || !looksLikeServiceNow()) return;
+    const rec = (await chrome.storage.local.get(RES_KEY).catch(() => ({})))[RES_KEY];
+    if (rec && Date.now() - rec.time < 600000) showResolutionOffer(rec);
+  }, 2500);
+
+  /* --------------------------------- 1.9: a TaskHawk task from Outlook or Teams on the web */
+
+  function mailContext(selection) {
+    const host = location.hostname;
+    const teams = /teams\./.test(host);
+    let subject = '';
+    if (!teams) {
+      const el = document.querySelector('[role="main"] [role="heading"][aria-level="2"], [role="main"] h2, .allowTextSelection [role="heading"]');
+      subject = el ? el.textContent.trim() : '';
+    }
+    if (!subject) subject = document.title.replace(/\s*[-|–]\s*(Outlook|Microsoft Teams|Mail|Teams).*$/i, '').replace(/^(Mail|Chat|Inbox)\s*[-|–]\s*/i, '').trim();
+    const sel = String(selection || '').replace(/\s+/g, ' ').trim();
+    return { teams, subject, title: sel ? sel.slice(0, 120) : (teams ? 'Follow up: ' : 'Reply: ') + (subject || 'this message'), notes: sel ? `${sel}\n\nFrom: ${subject || (teams ? 'a Teams message' : 'an email')}` : '' };
+  }
+
+  function mailTaskDialog(selection, link) {
+    const cx = mailContext(selection);
+    const url = /^https:\/\//.test(link) ? link : location.href;
+    const c = palette(window);
+    const host = document.createElement('sniphawk-note');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; right: 20px; top: 70px;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const pad = (n) => String(n).padStart(2, '0');
+    const day = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const t0 = new Date();
+    const opts = [['', 'No date'], [day(t0), 'Today'], [day(new Date(t0.getTime() + 86400000)), 'Tomorrow'], [day(core.shiftDate(t0, '+2 business days', settings.holidays || [])), 'In 2 business days'], [day(core.shiftDate(t0, 'next monday', settings.holidays || [])), 'Next Monday']];
+    let due = opts[2][0];
+    root.innerHTML = `<style>.d{font:13px/1.4 "Segoe UI",system-ui,sans-serif;background:${c.bg};color:${c.text};border:1px solid ${c.border};border-radius:12px;padding:14px;box-shadow:0 14px 40px rgba(0,0,0,.3);width:360px}
+      h3{margin:0 0 8px;font-size:14px}input{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid ${c.border};border-radius:8px;background:${c.bg};color:${c.text};font:inherit;outline:none}input:focus{border-color:${c.accent}}
+      .ch{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}.ch span{padding:4px 9px;border-radius:999px;background:${c.soft};color:${c.text2};cursor:pointer;font-size:12px}.ch span.on{background:${c.accent};color:#fff}
+      .s{color:${c.text3};font-size:11.5px}.r{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}.b{padding:6px 12px;border-radius:8px;cursor:pointer;font-weight:600}.b.p{background:${c.accent};color:#fff}.b.c{color:${c.text2}}</style>
+      <div class="d"><h3>Make a TaskHawk task</h3><input class="t"><div class="ch">${opts.map(([v, l]) => `<span data-v="${v}"${v === due ? ' class="on"' : ''}>${l}</span>`).join('')}</div>
+      <div class="s">Links back to this ${cx.teams ? 'chat' : 'email'}, so you can open it from the task.</div><div class="r"><span class="b c" data-a="no">Cancel</span><span class="b p" data-a="add">Add task</span></div></div>`;
+    const input = root.querySelector('.t');
+    input.value = cx.title;
+    const add = async () => {
+      const title = input.value.trim();
+      if (!title) return;
+      host.remove();
+      const res = await bg({ type: 'thTask', task: { title, dueDate: due || undefined, url, notes: cx.notes, list: settings.thList || 'SnipHawk' } });
+      if (!thProblem(res)) flashNote('Added to TaskHawk: ' + title);
+    };
+    root.addEventListener('click', (e) => {
+      const chip = e.target.closest('.ch span');
+      if (chip) { due = chip.dataset.v; root.querySelectorAll('.ch span').forEach((x) => x.classList.toggle('on', x === chip)); return; }
+      const b = e.target.closest('.b');
+      if (b) { if (b.dataset.a === 'add') add(); else host.remove(); }
+    });
+    root.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') add(); if (e.key === 'Escape') host.remove(); });
+    (document.body || document.documentElement).appendChild(host);
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
+
   /* ----------------------------------- recent tickets, private notes, same caller */
 
   /** Remembers the ticket on screen (Recent tickets in the toolbar button, end of day, same caller). */
@@ -3001,8 +3264,10 @@
   }
   async function saveTicketNote(number, text) {
     const all = (await chrome.storage.local.get('sh_ticket_notes')).sh_ticket_notes || {};
-    if (text.trim()) all[number] = { text, time: Date.now() }; else delete all[number];
+    const pushed = (all[number] || {}).pushed;
+    if (text.trim()) all[number] = { text, time: Date.now(), ...(pushed != null ? { pushed } : {}) }; else delete all[number];
     await chrome.storage.local.set({ sh_ticket_notes: all });
+    if (text.trim() || pushed) noteToTaskHawk(number, text.trim(), pushed || '').catch(() => {});
   }
   async function recentTickets() {
     try { return (await chrome.storage.local.get('sh_recent_tickets')).sh_recent_tickets || []; } catch (e) { return []; }
@@ -3240,6 +3505,11 @@
         if (!el || !snip) { reply({ ok: false }); return; }
         insertSnippet(el, snip, 0, 'menu').then(() => reply({ ok: true }), () => reply({ ok: false }));
         return true;
+      }
+      if (msg && msg.type === 'mailTask') {
+        if (window === window.top) mailTaskDialog(msg.selection || '', msg.link || '');
+        reply({ ok: true });
+        return;
       }
       if (msg && msg.type === 'ticketTask') {
         ticketToTask().then((ok) => reply({ ok }), () => reply({ ok: false }));

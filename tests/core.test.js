@@ -144,4 +144,13 @@ eq(c.placeholderNames('Hi %name%, 50% off %name% %your-name%'),['%name%','%your-
  const sug = c.suggestNames('Please restart your computer and try again', new Set(['rcta'])); assert(sug.length>=3 && !sug.includes('rcta') && sug.every(x=>x.length<=9),'name ideas', sug);
  assert(c.ticketUrl('INC0012345','acme.service-now.com')==='https://acme.service-now.com/text_search_exact_match.do?sysparm_search=INC0012345' && c.ticketUrl('hello','x')===null,'ticket url');
  assert(c.humanize('[[%password(16)]] [[%counter(asset)]] [[%track(Tracking number)]] [[%set(Category)]]x')==='(new password) (next asset number) (tracking link) [Category:] x','humanize new 2', c.humanize('[[%password(16)]] [[%counter(asset)]] [[%track(Tracking number)]] [[%set(Category)]]x'));
+ // 1.9: TaskHawk time, weekly report, strikes, tracking tasks
+ let struck=0, tracked=null;
+ const thx={ timeSpent: async()=>45*60000, weekReport: async(d)=>'Week ('+d+')', strike: async()=>2, strikeDone: async()=>{struck++;}, trackTask: async(n,t)=>{tracked=[n,t.carrier];} };
+ r = await c.expandBody('Time worked: [[%timespent]]. Try [[%strike]] of 3[[%strikedone]]. [[%weekreport]] [[%weekreport(14)]]', thx);
+ assert(r.text==='Time worked: 45 minutes. Try 2 of 3. Week (7) Week (14)' && struck===1,'timespent, strike, weekreport', r.text);
+ r = await c.expandBody('[[%timespent]][[%strike]]', {}); assert(r.text==='','no TaskHawk: nothing', r.text);
+ r = await c.expandBody('[[%strikedone]]', { ...thx, previewAll: true }); assert(struck===1,'preview does not tick off');
+ r = await c.expandBody('Tracking: [[%track(1Z999AA10123456784)]]', thx); assert(tracked && tracked[0]==='1Z999AA10123456784' && tracked[1]==='UPS' && r.text.includes('ups.com'),'track adds a delivery task', tracked);
+ assert(c.humanize('[[%timespent]] [[%weekreport]] [[%strike]][[%strikedone]]')==='(time on the ticket) (this week\'s report) (strike number)','humanize 1.9', c.humanize('[[%timespent]] [[%weekreport]] [[%strike]][[%strikedone]]'));
 })();

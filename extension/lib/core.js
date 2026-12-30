@@ -975,6 +975,8 @@
         if (!ctx.form && ctx.formPreview && !/\d/.test(args[0])) return { html: ctx.formPreview(args[0] + ' (tracking link)', 'input', []), text: '' };
         const t = trackingLink(num, args[1]);
         if (!t) return { text: num };
+        // 1.9: inside a ticket, a "Confirm delivery" task in TaskHawk (Settings → TaskHawk)
+        if (ctx.trackTask && !ctx.previewAll) { try { await ctx.trackTask(num.replace(/\s+/g, '').toUpperCase(), t); } catch (e) { /* ignore */ } }
         return html ? { html: `<a href="${escHtml(t.url)}">${escHtml(num)}</a>`, text: '' } : { text: t.url };
       }
       const pw = inner.match(/^%password(?:\((.*)\))?$/is);
@@ -1090,6 +1092,27 @@
         }
         return { text: wifi || /^MECARD:/.test(what) ? '' : what };
       }
+      // 1.9: [[%timespent]] time on this ticket's TaskHawk timer; [[%weekreport]] TaskHawk's weekly report;
+      // [[%strike]] which of the three follow-up tries this is; [[%strikedone]] ticks off the current one.
+      const ts = inner.match(/^%timespent(?:\((.*)\))?$/is);
+      if (ts) {
+        let ms = 0;
+        if (ctx.timeSpent) { try { ms = await ctx.timeSpent() || 0; } catch (e) { ms = 0; } }
+        else if (ctx.formPreview) return { text: '45 minutes' };
+        return { text: ms > 0 ? humanDuration(ms, (ts[1] || '').trim()) : '' };
+      }
+      const wr = inner.match(/^%weekreport(?:\((\d+)\))?$/is);
+      if (wr) {
+        if (!ctx.weekReport) return { text: ctx.formPreview ? '(this week\'s report)' : '' };
+        try { return { text: await ctx.weekReport(+(wr[1] || 7)) || '' }; } catch (e) { return { text: '' }; }
+      }
+      if (/^%strike$/i.test(inner)) {
+        let n = 0;
+        if (ctx.strike) { try { n = (await ctx.strike()) || 0; } catch (e) { n = 0; } }
+        else if (ctx.formPreview) n = 1;
+        return { text: n ? String(n) : '' };
+      }
+      if (/^%strikedone$/i.test(inner)) { if (ctx.strikeDone && !ctx.previewAll) { try { await ctx.strikeDone(); } catch (e) { /* ignore */ } } return { text: '' }; }
       // TaskHawk: [[%task(Call Dan back|tomorrow 9am|List)]] adds a task (puts nothing in the text).
       const tk = inner.match(/^%task\((.*)\)$/is);
       if (tk) {
@@ -1257,7 +1280,10 @@
       if (th) return '(tracking link)';
       if (/^%ticketlink\(/i.test(t)) return '(ticket link)';
       if (/^%lastcomment/i.test(t)) return '(last reply)';
-      if (/^%task\(|^%taskdone$|^%checklist/i.test(t)) return '';
+      if (/^%task\(|^%taskdone$|^%checklist|^%strikedone$/i.test(t)) return '';
+      if (/^%timespent/i.test(t)) return '(time on the ticket)';
+      if (/^%weekreport/i.test(t)) return '(this week\'s report)';
+      if (/^%strike$/i.test(t)) return '(strike number)';
       if (/^%tasks/i.test(t)) return '(TaskHawk tasks)';
       if (/^%donetoday/i.test(t)) return '(done today)';
       if (/^%portallink/i.test(t)) return '(portal link)';

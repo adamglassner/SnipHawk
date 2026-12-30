@@ -83,6 +83,22 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.9: more with TaskHawk
+
+Needs TaskHawk 1.7 (and TaskHawk for ServiceNow 1.7 for the follow-up and strike parts), linked in Settings → TaskHawk.
+
+| Feature | What it does |
+|---|---|
+| **Follow up on quiet tickets** | When a ticket hasn't changed in ServiceNow for a few business days, the SnipHawk bar says so ("Quiet 5 business days") and puts snippets tagged `followup` first. TaskHawk lists these tickets under Follow up. |
+| **Three-strike follow-ups** | When a ticket is On Hold or Awaiting the caller, the bar shows "Strike 2 of 3 · due today" with a **Done** button, and puts snippets tagged `strike1`, `strike2` or `strike3` first. The ServiceNow starter snippets now include `snstrike1`–`snstrike3`, which post the customer comment and tick off the strike with `[[%strikedone]]`. `[[%strike]]` says which try it is. |
+| **Ticket timer** | ▶ Start timer on the bar runs TaskHawk's timer on the ticket's task. `[[%timespent]]` puts the time in ("Time worked: 45 minutes"). TaskHawk's ⋯ menu exports the week as a timesheet. |
+| **Notes go to TaskHawk** | Your private note on a ticket is also saved on its TaskHawk task, so it follows you to your other PCs. |
+| **Weekly report** | `[[%weekreport]]`: tickets closed by type, what's still open with its state, and time worked, from TaskHawk. The `snweek` starter snippet is just that. |
+| **Confirm-delivery tasks** | A tracking number from `[[%track(…)]]` in a ticket adds "Confirm delivery" to TaskHawk, due 3 business days later (change it in Settings → TaskHawk), with the tracking link. |
+| **Tasks from Outlook and Teams** | On Outlook or Teams on the web, right-click → *SnipHawk: make a TaskHawk task from this*. Pick a due date; the task links back to the email or chat. Select text first to use it as the task. |
+| **Checklist templates** | `[[%checklist(Name)]]` and the bar's checklist button use a TaskHawk template of that name if you have one (TaskHawk › ⋯ › Save as a template), with dates counted from the request's Start date. |
+| **Save resolution notes** | Resolve or close a ticket with resolution notes you typed yourself and SnipHawk offers to save them as a snippet, tagged with the ticket type and `resolution`. |
+
 ### New in 1.8
 
 **ServiceNow**
