@@ -44,7 +44,9 @@ const ffDir = path.join(dist, 'firefox');
 copyTree(src, ffDir, ['offscreen.html', 'offscreen.js']);
 const ff = JSON.parse(JSON.stringify(manifest));
 ff.background = { scripts: ['lib/extras.js', 'lib/core.js', 'lib/store.js', 'lib/packs.js', 'background.js'] };
-ff.permissions = ff.permissions.filter((p) => p !== 'offscreen' && p !== 'downloads.ui');
+ff.permissions = ff.permissions.filter((p) => p !== 'offscreen' && p !== 'downloads.ui' && p !== 'sidePanel');
+delete ff.side_panel;
+ff.sidebar_action = { default_panel: 'popup.html?panel=1', default_title: 'SnipHawk', default_icon: ff.icons, open_at_install: false };
 ff.content_scripts.forEach((cs) => { delete cs.match_origin_as_fallback; }); // Chrome-only key
 ff.host_permissions = ['<all_urls>'];
 delete ff.options_page;

@@ -185,6 +185,8 @@ async function markSuggestionsSeen() {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
   if (msg.type === 'stat') { recordUse(String(msg.id), msg.saved, msg.sn); return; }
+  if (msg.type === 'expanded') { logExpansion(msg); return; }
+  if (msg.type === 'snSeen' && msg.t && msg.t.number) { seenTicket(msg.t); return; }
   if (msg.type === 'typo') { recordTypo(); return; }
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
   if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
@@ -198,6 +200,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'snField') { recordFieldFor(msg).then(reply, () => reply({ value: '', found: false })); return true; }
   if (msg.type === 'clipAt') { clipAt(msg.n).then((text) => reply({ text })); return true; }
   if (msg.type === 'clips') { clipsList().then((list) => reply({ list })); return true; }
+  if (msg.type === 'pinClip' && typeof msg.text === 'string') { pinClip(msg.text).then(() => reply({ ok: true })); return true; }
   if (msg.type === 'counter') { nextCounter(String(msg.name), msg.start).then((n) => reply({ n })); return true; }
   if (msg.type === 'pause') { setPaused(msg.minutes).then(() => reply({ ok: true })); return true; }
   if (msg.type === 'desktopNow') { writeDesktop(true).then((r) => reply(r), (e) => reply({ error: String(e.message || e) })); return true; }
@@ -265,6 +268,10 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'manage', parentId: 'root', title: 'Manage snippets…', contexts: ['editable'] });
 
   chrome.contextMenus.create({ id: 'add-selection', title: 'SnipHawk: save "%s" as a snippet', contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'pin-selection', title: 'SnipHawk: pin this (keep it handy to paste)', contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'paste-plain', title: 'SnipHawk: paste as plain text', contexts: ['editable'] });
+  chrome.contextMenus.create({ id: 'drafts', title: 'SnipHawk: get back text I typed…', contexts: ['editable'] });
+  if (chrome.sidePanel || (globalThis.browser && browser.sidebarAction)) chrome.contextMenus.create({ id: 'side-panel', title: 'SnipHawk: open the side panel', contexts: ['page', 'editable', 'frame', 'selection'] });
   chrome.contextMenus.create({ id: 'text-tools', title: 'SnipHawk: text tools (change case, tidy, bullets…)', contexts: ['selection', 'editable'] });
   chrome.contextMenus.create({ id: 'save-form', title: 'SnipHawk: save this form as a snippet', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'ticket-task', title: 'SnipHawk: add this ticket to TaskHawk', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
@@ -277,6 +284,10 @@ async function doBuildMenus() {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
   if (id === 'ticket-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'pin-selection' && info.selectionText) { await pinClip(info.selectionText); if (tab) chrome.tabs.sendMessage(tab.id, { type: 'note', text: 'Pinned. Find it in the picker under # and in the toolbar button.' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'paste-plain' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'pastePlain' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'drafts' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'drafts' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'side-panel' && tab) { openSidePanel(tab); return; }
   if (id === 'copy-fields' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyFields' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'copy-ticket' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyTicket' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id.startsWith('snip:')) {
@@ -322,8 +333,25 @@ chrome.omnibox.setDefaultSuggestion({
 
 const xml = (s) => s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
 
+/** "go pto" → the go link's address (Tools → Go links), or null. */
+function goLinkFor(text, settings) {
+  const m = String(text).trim().match(/^go\s+(\S+)(?:\s+(.*))?$/i);
+  if (!m) return null;
+  const hit = (settings.goLinks || []).find(([n]) => n.toLowerCase() === m[1].toLowerCase());
+  if (!hit) return null;
+  // A go link with %s in it takes the rest of the text: "go jira ABC-12" → …/browse/ABC-12
+  return hit[1].includes('%s') ? hit[1].split('%s').join(encodeURIComponent(m[2] || '')) : hit[1];
+}
+
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   const data = await store.load();
+  const go = String(text).trim().match(/^go(?:\s+(\S*))?$/i);
+  if (go) {
+    const w = (go[1] || '').toLowerCase();
+    const links = (data.settings.goLinks || []).filter(([n]) => !w || n.toLowerCase().startsWith(w)).slice(0, 6);
+    suggest(links.map(([n, u]) => ({ content: 'go ' + n, description: `<match>go ${xml(n)}</match> <url>${xml(u)}</url>` })));
+    return;
+  }
   const word = (text.match(/(\S+)$/) || ['', ''])[1].toLowerCase();
   const hits = data.snippets
     .filter((s) => !word || s.name.toLowerCase().includes(word) || s.body.toLowerCase().includes(word))
@@ -336,6 +364,12 @@ chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
 
 chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   const data = await store.load();
+  const go = goLinkFor(text, data.settings);
+  if (go) {
+    if (disposition === 'currentTab') chrome.tabs.update({ url: go });
+    else chrome.tabs.create({ url: go, active: disposition === 'newForegroundTab' });
+    return;
+  }
   const lookup = core.makeLookup(data.snippets, data.settings.caseSensitive);
   const ctx = { getSnippet: lookup, getClipboard: readClipboard, url: '', title: '' };
   const words = text.split(/(\s+)/);
@@ -355,6 +389,47 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   if (chrome.search.query) chrome.search.query({ text: result, disposition: disp });
   else chrome.search.search({ query: result, disposition: disp });
 });
+
+/* --------------------------------------------------- recent ServiceNow tickets */
+
+// Tickets you opened (and when you last typed in them), on this computer: Recent tickets in the toolbar
+// button, "same caller" on the SnipHawk bar, and the end-of-day list.
+let seenQueue = Promise.resolve();
+function seenTicket(t) {
+  seenQueue = seenQueue.then(async () => {
+    const list = (await chrome.storage.local.get('sh_recent_tickets')).sh_recent_tickets || [];
+    const i = list.findIndex((x) => x.number === t.number);
+    const old = i >= 0 ? list.splice(i, 1)[0] : {};
+    const now = Date.now();
+    const rec = { ...old, number: t.number, short: t.short || old.short || '', who: t.who || old.who || '', state: t.state || old.state || '', url: t.url || old.url || '', seenAt: now };
+    if (t.worked) rec.workedAt = now;
+    list.unshift(rec);
+    await chrome.storage.local.set({ sh_recent_tickets: list.filter((x) => now - x.seenAt < 30 * 864e5).slice(0, 80) });
+  }).catch(() => {});
+}
+
+/* -------------------------------------------------------------- side panel */
+
+// Chrome and Edge: the side panel; Firefox: the sidebar. Both show the toolbar page in panel mode.
+function openSidePanel(tab) {
+  try {
+    if (chrome.sidePanel && chrome.sidePanel.open) return chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    if (globalThis.browser && browser.sidebarAction) return browser.sidebarAction.open().catch(() => {});
+  } catch (e) { /* not available */ }
+  return null;
+}
+
+/* -------------------------------------------------------- recent expansions */
+
+// The last 20 expansions, on this computer only (Tools → Recent expansions, and the toolbar popup).
+let expQueue = Promise.resolve();
+function logExpansion(msg) {
+  expQueue = expQueue.then(async () => {
+    const list = (await chrome.storage.local.get('sh_expansions')).sh_expansions || [];
+    list.unshift({ id: String(msg.id || ''), name: String(msg.name || ''), site: String(msg.site || ''), text: String(msg.text || ''), time: Date.now() });
+    await chrome.storage.local.set({ sh_expansions: list.slice(0, 20) });
+  }).catch(() => {});
+}
 
 /* ------------------------------------------ ServiceNow tickets for the email window */
 
@@ -585,6 +660,15 @@ async function rememberClip(text) {
   await session.set({ sh_clips: list.slice(0, 10) });
 }
 async function clipsList() { return (await session.get('sh_clips')).sh_clips || []; }
+
+/** Pinned clips: kept until you unpin them (on this computer). */
+async function pinClip(text) {
+  const t = String(text).slice(0, 20000);
+  if (!t.trim()) return;
+  const pins = ((await chrome.storage.local.get('sh_pins')).sh_pins || []).filter((p) => p.text !== t);
+  pins.unshift({ text: t, time: Date.now() });
+  await chrome.storage.local.set({ sh_pins: pins.slice(0, 30) });
+}
 async function clipAt(n) {
   const i = Math.max(1, parseInt(n, 10) || 1);
   if (i === 1) return readClipboard();
@@ -630,6 +714,17 @@ chrome.commands && chrome.commands.onCommand.addListener(async (cmd, tab) => {
     if (t) chrome.tabs.sendMessage(t.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError);
     return;
   }
+  if (/^sn-/.test(cmd)) {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: 'snCmd', what: cmd.slice(3) }, { frameId: 0 }, () => void chrome.runtime.lastError);
+    return;
+  }
+  if (cmd === 'paste-plain' || cmd === 'drafts') {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: cmd === 'paste-plain' ? 'pastePlain' : 'drafts' }, () => void chrome.runtime.lastError);
+    return;
+  }
+  if (cmd === 'side-panel') { const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true }); if (t) openSidePanel(t); return; }
   if (cmd === 'copy-fields') {
     const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
     if (t) chrome.tabs.sendMessage(t.id, { type: 'copyFields' }, { frameId: 0 }, () => void chrome.runtime.lastError);

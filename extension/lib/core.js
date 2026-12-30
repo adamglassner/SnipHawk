@@ -669,7 +669,19 @@
     const w = (want || '').trim().toLowerCase();
     switch (label) {
       case 'day': return w === 'weekday' ? now.getDay() % 6 !== 0 : w === 'weekend' ? now.getDay() % 6 === 0 : same(day, w);
-      case 'time': return w === period;
+      case 'time': {
+        if (w === period) return true;
+        const at = (t) => { const m = String(t).trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p)?$/i); if (!m) return null; let hh = +m[1] % (m[3] ? 12 : 24); if (m[3] && /^p/i.test(m[3])) hh += 12; return hh * 60 + (+m[2] || 0); };
+        const mins = h * 60 + now.getMinutes();
+        let m;
+        if ((m = w.match(/^after\s+(.+)$/)) && at(m[1]) != null) return mins >= at(m[1]);
+        if ((m = w.match(/^before\s+(.+)$/)) && at(m[1]) != null) return mins < at(m[1]);
+        if ((m = w.match(/^(?:between\s+)?(.+?)\s*(?:and|-|to)\s*(.+)$/)) && at(m[1]) != null && at(m[2]) != null) {
+          const a = at(m[1]), b = at(m[2]);
+          return a <= b ? mins >= a && mins < b : mins >= a || mins < b;
+        }
+        return false;
+      }
       case 'month': return same(MONTHS[now.getMonth()].toLowerCase(), w) || w === String(now.getMonth() + 1);
       case 'weekday': return now.getDay() % 6 !== 0;
       case 'weekend': return now.getDay() % 6 === 0;
@@ -1054,6 +1066,30 @@
         if (ctx.remind && !ctx.previewAll) { try { await ctx.remind(at.getTime(), (note || '').trim()); } catch (e) { /* ignore */ } }
         return { text: '' };
       }
+      // [[%qr(https://…)]] a QR code picture in formatted boxes (plain boxes get the text itself).
+      // [[%qr(wifi:Network name:password)]] joins Wi-Fi; [[%qr(me)]] is your contact card from My info. |200 sets the size.
+      const qrm = inner.match(/^%qr\((.*)\)(?:\|\s*(\d+)\s*)?$/is);
+      if (qrm) {
+        let what = html ? macroText(qrm[1]) : qrm[1];
+        if (what.includes('[[')) what = (await expandBody(what, { ...ctx, html: false }, depth + 1)).text;
+        what = what.trim();
+        if (!what) return { text: '' };
+        const wifi = what.match(/^wifi:(.+?)(?::(.*))?$/i);
+        if (wifi) what = `WIFI:T:${wifi[2] ? 'WPA' : 'nopass'};S:${wifi[1].replace(/([\\;,:"])/g, '\\$1')};${wifi[2] ? 'P:' + wifi[2].replace(/([\\;,:"])/g, '\\$1') + ';' : ''};`;
+        else if (/^me$/i.test(what)) {
+          const me = ctx.me || {};
+          const f = (k) => String(me[k] || '').replace(/([\\;,:])/g, '\\$1');
+          what = `MECARD:N:${f('name') || [f('first'), f('last')].filter(Boolean).join(' ')};${me.phone ? 'TEL:' + f('phone') + ';' : ''}${me.email ? 'EMAIL:' + f('email') + ';' : ''}${me.company ? 'ORG:' + f('company') + ';' : ''};`;
+        }
+        const px = Math.min(600, Math.max(60, +(qrm[2] || 0) || 160));
+        if (html && ctx.qrImage && !ctx.previewAll) {
+          try {
+            const src = await ctx.qrImage(what);
+            if (src) return { html: `<img src="${src}" alt="QR code" width="${px}" height="${px}">`, text: '' };
+          } catch (e) { /* too long: the text instead */ }
+        }
+        return { text: wifi || /^MECARD:/.test(what) ? '' : what };
+      }
       // TaskHawk: [[%task(Call Dan back|tomorrow 9am|List)]] adds a task (puts nothing in the text).
       const tk = inner.match(/^%task\((.*)\)$/is);
       if (tk) {
@@ -1245,6 +1281,8 @@
       const fl = t.match(/^%field\(([^|)]*)/i);
       if (fl) return '(' + fl[1].split('/').map((x) => x.trim()).filter(Boolean).join(' or ') + ')';
       if (/^%tab$/i.test(t)) return ' → ';
+      const qh = t.match(/^%qr\((.*?)\)/i);
+      if (qh) return '(QR code: ' + qh[1] + ')';
       if (/^%greeting$/i.test(t)) { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
       const mm = t.match(/^%me\(([^|)]*)/i);
       if (mm) return '(my ' + mm[1].trim() + ')';

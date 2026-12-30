@@ -12,6 +12,8 @@
     <b>SnipHawk</b>
     <span class="spacer"></span>
     <button class="btn sm icon ghost" id="saveform" title="Save this page's form as a snippet"><span data-icon="form"></span></button>
+    <button class="btn sm icon ghost" id="panel" title="Open in the side panel: stays open, drag snippets into the page"><span data-icon="layers"></span></button>
+    <button class="btn sm icon ghost" id="privacy" title="Screen-share mode: hide snippet text and My info"><span data-icon="eyeoff"></span></button>
     <button class="btn sm icon ghost" id="pause" title="Pause SnipHawk for an hour"><span data-icon="power"></span></button>
     <button class="btn sm icon ghost" id="new" title="New snippet"><span data-icon="plus"></span></button>
     <button class="btn sm icon ghost" id="opts" title="Open SnipHawk"><span data-icon="settings"></span></button>
@@ -20,9 +22,29 @@
     <span data-icon="search"></span>
     <input class="input" id="q" placeholder="Search snippets" autocomplete="off" autofocus>
   </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="snippets" class="on">Snippets</button>
+    <button data-tab="pins">Pinned</button>
+    <button data-tab="scratch">Scratchpad</button>
+    <button data-tab="recent">Recent</button>
+    <button data-tab="tickets">Tickets</button>
+  </nav>
   <div class="tod" id="tod" hidden></div>
   <div class="extras" id="extras" hidden></div>
   <div class="list" id="list"></div>
+  <div class="pane" id="pane-pins" hidden>
+    <div class="pane-acts"><button class="btn sm" id="pin-clip"><span data-icon="clipboard"></span>Pin what I copied</button></div>
+    <div id="pins"></div>
+  </div>
+  <div class="pane" id="pane-scratch" hidden>
+    <textarea class="input" id="scratch" placeholder="Notes that stay here: phone numbers, half-written replies…"></textarea>
+    <div class="pane-acts"><button class="btn sm primary" id="scratch-insert">Insert into the page</button><button class="btn sm" id="scratch-copy">Copy</button><span class="grow"></span><button class="btn sm ghost" id="scratch-clear">Clear</button></div>
+  </div>
+  <div class="pane" id="pane-recent" hidden><div id="recent"></div></div>
+  <div class="pane" id="pane-tickets" hidden>
+    <div class="pane-acts"><button class="btn sm" id="eod"><span data-icon="copy"></span>Copy today's tickets</button></div>
+    <div id="tickets"></div>
+  </div>
   <footer class="foot">
     <label class="site">
       <span class="site-text"><b id="site-name">This site</b><small id="site-sub"></small></span>

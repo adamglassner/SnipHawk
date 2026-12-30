@@ -46,3 +46,27 @@ body { width: 360px; height: auto; max-height: 560px; display: flex; flex-direct
 .xrow button { border: 0; background: transparent; color: var(--text-3); cursor: pointer; font-size: 13px; padding: 0 2px; }
 .xrow button:hover { color: var(--text); }
 .xrow.timer { border-color: #2563eb; }
+
+/* tabs: snippets, pinned clips, scratchpad, recent */
+.tabs { display: flex; gap: 2px; padding: 0 12px 8px; }
+.tabs button { flex: 1; min-width: 0; white-space: nowrap; border: 0; background: transparent; color: var(--text-3); font: 600 11.5px inherit; padding: 5px 2px; border-radius: 7px; cursor: pointer; }
+.tabs button:hover { color: var(--text); background: var(--hover); }
+.tabs button.on { color: var(--text); background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
+.pane { padding: 0 12px 10px; overflow: auto; max-height: 380px; min-height: 120px; }
+.pane[hidden], .list[hidden] { display: none; }
+.pane-acts { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.pane-acts .grow, .xrow .grow { flex: 1; }
+#scratch { width: 100%; box-sizing: border-box; min-height: 200px; resize: vertical; font-size: 13px; line-height: 1.45; }
+.clip { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel); margin-bottom: 6px; cursor: pointer; }
+.clip:hover { border-color: var(--accent); }
+.clip .t { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip .t b { font-family: var(--mono); color: var(--accent-2); margin-right: 6px; }
+.clip small { color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.clip .btn { flex: none; }
+#privacy.on { color: var(--accent-2); background: var(--accent-soft); }
+.privacy-note { margin: 0 12px 8px; padding: 7px 10px; border-radius: 8px; background: var(--accent-soft); font-size: 12px; }
+/* side panel: use the whole height */
+body.panel { width: auto; max-height: none; height: 100vh; }
+body.panel .list, body.panel .pane { max-height: none; }
+body.panel .item { cursor: grab; }
+body.panel .list, body.panel .pane { flex: 1; }

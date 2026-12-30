@@ -144,9 +144,11 @@
     if (v === 'insights') renderInsights();
     if (v === 'settings') renderSettings();
     if (v === 'cheat') renderCheat();
+    if (v === 'tools') renderTools();
   }
 
   function renderSide() {
+    document.body.classList.toggle('privacy', !!data.settings.privacyMode);
     $('#nav-count').textContent = data.snippets.length;
     updateNavSuggestions();
     $('#power').checked = data.settings.enabled;
@@ -573,6 +575,7 @@
          <div class="hint">Tip: paste a signature from Outlook, Word or Gmail and it keeps its look. Pictures need a web address or can be pasted in.</div>` :
         `<textarea class="input" id="ed-body" spellcheck="true" placeholder="What the abbreviation turns into…">${esc(t.body)}</textarea>`}
       <div class="count-row"><span id="ed-count"></span></div>
+      <div class="tune" id="ed-tune"></div>
       <label class="field" style="margin-top:10px"><span>Preview</span></label>
       <div class="preview-box ${formatted ? 'paper' : ''}" id="ed-preview"></div>
       <details class="ed-opts" ${optsOpen ? 'open' : ''}>
@@ -1635,6 +1638,62 @@
       count.classList.toggle('over', !!(lim && n > lim));
       if (lim && n > lim) count.textContent += ' · too long';
     }
+    renderTuneUp(s, ($('#ed-preview').innerText || '').trim());
+  }
+
+  /* -------------------------------------------- snippet tune-up (under the editor) */
+
+  const syllables = (w) => {
+    const x = w.toLowerCase().replace(/[^a-z]/g, '');
+    if (!x) return 0;
+    if (x.length <= 3) return 1;
+    const m = x.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '').match(/[aeiouy]{1,2}/g);
+    return Math.max(1, m ? m.length : 1);
+  };
+
+  /** Words, reading time, how easy it reads, old years and links, for the snippet being edited. */
+  function tuneUp(text, source) {
+    const words = (text.match(/[A-Za-z0-9'’-]+/g) || []);
+    const sentences = Math.max(1, (text.match(/[.!?]+(\s|$)/g) || []).length);
+    const syl = words.reduce((a, w) => a + syllables(w), 0);
+    const ease = words.length >= 12 ? 206.835 - 1.015 * (words.length / sentences) - 84.6 * (syl / Math.max(1, words.length)) : null;
+    const readSec = Math.max(1, Math.round(words.length / 4));
+    const year = new Date().getFullYear();
+    const plain = String(source || '').replace(/\[\[[\s\S]*?\]\]/g, ' ');
+    const oldYears = [...new Set((plain.match(/\b20\d\d\b/g) || []).filter((y) => +y < year))];
+    const links = [...new Set(String(source || '').match(/https?:\/\/[^\s"'<>)\]]+/g) || [])].filter((u) => !u.includes('[['));
+    const badLinks = links.filter((u) => { try { const x = new URL(u); return !/\./.test(x.hostname) && x.hostname !== 'localhost'; } catch (e) { return true; } });
+    const shouty = (text.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !/^(INC|RITM|REQ|SCTASK|CHG|PRB|TASK|HTTP|HTTPS|ASAP|FYI|PTO|VPN|URL|USB|HDMI|IT|MFA|SSO|PDF|CSV|XLSX)/.test(w));
+    return { words: words.length, readSec, ease, oldYears, links, badLinks, shouty: [...new Set(shouty)] };
+  }
+
+  function renderTuneUp(s, text) {
+    const box = $('#ed-tune');
+    if (!box) return;
+    if (!text || (s.private && data.settings.pinHash)) { box.innerHTML = ''; return; }
+    const t = tuneUp(text, (s.html || '') + '\n' + (s.body || ''));
+    const easy = t.ease == null ? '' : t.ease >= 60 ? 'easy to read' : t.ease >= 40 ? 'fairly easy to read' : 'hard to read: try shorter sentences and words';
+    const notes = [];
+    if (t.oldYears.length) notes.push(`Mentions ${t.oldYears.join(', ')}: still right?`);
+    if (t.badLinks.length) notes.push(`This link looks wrong: ${t.badLinks[0]}`);
+    if (t.shouty.length) notes.push(`ALL CAPS reads as shouting: ${t.shouty.slice(0, 3).join(', ')}`);
+    box.innerHTML = `<span>${t.words} word${t.words === 1 ? '' : 's'} · about ${t.readSec < 60 ? t.readSec + ' sec' : Math.round(t.readSec / 60) + ' min'} to read${easy ? ' · ' + esc(easy) : ''}</span>`
+      + notes.map((n) => `<span class="warn">${icon('alert')}${esc(n)}</span>`).join('')
+      + (t.links.length && !t.badLinks.length ? `<button class="chip" id="ed-checklinks">${icon('link')}Check ${t.links.length} link${t.links.length === 1 ? '' : 's'}</button><span id="ed-linkres"></span>` : '');
+    const b = $('#ed-checklinks');
+    if (b) b.addEventListener('click', async () => {
+      b.disabled = true;
+      $('#ed-linkres').textContent = 'Checking…';
+      const bad = [];
+      for (const u of t.links.slice(0, 10)) {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 7000);
+        try { await fetch(u, { mode: 'no-cors', signal: ctl.signal, cache: 'no-store' }); } catch (e) { bad.push(u); }
+        clearTimeout(timer);
+      }
+      $('#ed-linkres').innerHTML = bad.length ? `<span class="warn">${icon('alert')}Couldn't reach ${esc(bad.join(', '))}</span>` : `<span class="ok">${icon('check')}All links answered</span>`;
+      b.disabled = false;
+    });
   }
 
   /* ---------------------------------------------------- date & time picker */
@@ -1994,6 +2053,17 @@
       flush();
     });
     flag('#set-snbar', 'snBar');
+    flag('#set-rememberans', 'rememberAnswers');
+    flag('#set-suggestsnip', 'suggestSnippet');
+    flag('#set-explog', 'expansionLog');
+    flag('#set-snguard', 'snBoxGuard');
+    flag('#set-sntone', 'snToneCheck');
+    flag('#set-snresolve', 'snResolveCheck');
+    flag('#set-snsla', 'snSla');
+    flag('#set-snlist', 'snListCopy');
+    flag('#set-sntime', 'snTimeWorked');
+    flag('#set-snrecent', 'snRecent');
+    $('#set-privacy').addEventListener('change', (e) => { data.settings.privacyMode = e.target.checked; flush(); renderSide(); });
     $('#bar-reset').addEventListener('click', async () => { await chrome.storage.local.remove('sh_bar_pos'); toast('The SnipHawk bar goes back to the bottom-right corner (refresh the page)'); });
     flag('#set-snsubject', 'snSubject');
     $('#set-snsubjectfmt').addEventListener('change', (e) => { data.settings.snSubjectFormat = e.target.value.trim() || store.DEFAULT_SETTINGS.snSubjectFormat; e.target.value = data.settings.snSubjectFormat; flush(); });
@@ -2176,6 +2246,17 @@
     if (document.activeElement !== $('#th-checklist')) $('#th-checklist').value = st.thChecklist || '';
     renderTaskHawk();
     $('#set-snbar').checked = st.snBar !== false;
+    $('#set-rememberans').checked = st.rememberAnswers !== false;
+    $('#set-suggestsnip').checked = st.suggestSnippet !== false;
+    $('#set-explog').checked = st.expansionLog !== false;
+    $('#set-privacy').checked = !!st.privacyMode;
+    $('#set-snguard').checked = st.snBoxGuard !== false;
+    $('#set-sntone').checked = st.snToneCheck !== false;
+    $('#set-snresolve').checked = st.snResolveCheck !== false;
+    $('#set-snsla').checked = st.snSla !== false;
+    $('#set-snlist').checked = st.snListCopy !== false;
+    $('#set-sntime').checked = st.snTimeWorked !== false;
+    $('#set-snrecent').checked = st.snRecent !== false;
     $('#set-snsubject').checked = st.snSubject !== false;
     if (document.activeElement !== $('#set-snsubjectfmt')) $('#set-snsubjectfmt').value = st.snSubjectFormat || '';
     if (document.activeElement !== $('#set-snsummary')) $('#set-snsummary').value = st.snSummary || '';
@@ -2478,6 +2559,7 @@
       ['[[%if(Urgent)]]…[[%else]]…[[%endif]]', 'Shown when a fill-in checkbox is ticked, with [[%else]] for otherwise', ''],
       ['[[%if(Priority=High)]]…[[%endif]]', 'When a fill-in answer matches', ''],
       ['[[%if(day=Friday)]]…[[%endif]]', 'By day or time: day=Monday, weekday, weekend, time=morning, afternoon, evening, month=December', ''],
+      ['[[%if(time=after 5pm)]]…[[%endif]]', 'By clock time: after 5pm, before 9am, or 9am-5pm (working hours)', ''],
       ['[[%pick]]A[[%or]]B[[%endpick]]', 'Picks one wording at random', ''],
     ]],
     ['Fill-in questions', 'form', [
@@ -2507,6 +2589,9 @@
       ['[[%p]]', 'What you last copied', ''],
       ['[[%p2]] … [[%p10]]', 'Earlier copies (needs clipboard history on)', ''],
       ['[[%greeting]]', 'Good morning, Good afternoon or Good evening', 'Good afternoon'],
+      ['[[%qr(https://…)]]', 'A QR code picture of a link or text, in formatted boxes (|200 sets the size)', ''],
+      ['[[%qr(wifi:Network:password)]]', 'A QR code that joins a Wi-Fi network', ''],
+      ['[[%qr(me)]]', 'A QR code of your contact card from My info', ''],
     ]],
     ['Follow-ups and calls', 'alarm', [
       ['[[%remind(4 hours)]]', 'A reminder later (a notification that opens this page). Puts nothing in the text. Also 2 days, 3 business days, tomorrow…', ''],
@@ -2537,7 +2622,8 @@
     ]],
     ['Keys', 'keyboard', [
       ['Shift+Space', 'Expands the abbreviation before the cursor (change it in Settings)', ''],
-      ['Ctrl+Shift+Space', 'The snippet picker. Type : for emoji, # for earlier copies, > for commands', ''],
+      ['Ctrl+Shift+Space', 'The snippet picker. Type : for emoji, # for pinned clips and earlier copies, ! for text you typed before (draft rescue), > for commands', ''],
+      ['sh go name', 'In the address bar: open a go link (Tools → Go links)', 'sh go pto'],
       ['Alt+Shift+K', 'Copies a summary of the ServiceNow ticket on screen (set it up in Settings → ServiceNow)', 'INC0012345 · Printer jam · Dan Smith'],
       ['Alt+Shift+T', 'Text tools for the selected text', ''],
       ['Alt+Shift+P', 'Pauses SnipHawk for an hour', ''],
@@ -3150,6 +3236,205 @@
         <p>Password, email and number boxes don't allow it, and some editors that draw their own text (like Google Docs pages) ignore it. Code editors on sites like GitHub keep their own bracket handling, so auto-close pairs are skipped there.</p></div>`;
     $$('#help [data-starter]').forEach((b) => b.addEventListener('click', () => addStarter(b.dataset.starter)));
     $$('#help [data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showView(a.dataset.go); }));
+  }
+
+
+  /* ----------------------------------------------------------------- Tools */
+
+  let toolsWired = false;
+  function renderTools() {
+    if (!toolsWired) { toolsWired = true; wireTools(); }
+    renderFindReplace();
+    renderMergeSnippets();
+    renderGoLinks();
+    renderExpansions();
+  }
+
+  // Find and replace: in plain text, formatted text (only the words, never the formatting) and site versions.
+  const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  function findRe() {
+    const f = $('#fr-find').value;
+    if (!f) return null;
+    const src = $('#fr-word').checked ? `(?<![\\p{L}\\p{N}_])${reEsc(f)}(?![\\p{L}\\p{N}_])` : reEsc(f);
+    return new RegExp(src, 'gu' + ($('#fr-case').checked ? '' : 'i'));
+  }
+  function replaceInHtml(html, re, to) {
+    const doc = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+    let n = 0;
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const v = t.nodeValue.replace(re, () => { n++; return to; });
+      if (n) t.nodeValue = v;
+    }
+    return { html: doc.body.innerHTML, n };
+  }
+  const countIn = (text, re) => (String(text || '').match(re) || []).length;
+  function frMatches() {
+    const re = findRe();
+    if (!re) return [];
+    const out = [];
+    for (const sn of data.snippets) {
+      const parts = [sn, ...(sn.variants || [])];
+      const n = parts.reduce((a, x) => a + Math.max(countIn(x.body, re), x.html ? countIn(rich.htmlToText(x.html), re) : 0), 0);
+      if (n) out.push({ sn, n });
+    }
+    return out;
+  }
+  function renderFindReplace() {
+    const re = findRe();
+    const list = $('#fr-list');
+    const hits = frMatches();
+    $('#fr-go').disabled = !hits.length;
+    $('#fr-go').textContent = hits.length ? `Replace in ${hits.length} snippet${hits.length === 1 ? '' : 's'}` : 'Replace';
+    if (!re) { list.innerHTML = ''; return; }
+    if (!hits.length) { list.innerHTML = '<p class="hint">Not found in any snippet.</p>'; return; }
+    const to = $('#fr-repl').value;
+    list.innerHTML = hits.slice(0, 50).map(({ sn, n }) => {
+      const locked = sn.private && data.settings.pinHash;
+      const text = locked ? '' : String(sn.body || rich.htmlToText(sn.html || ''));
+      re.lastIndex = 0;
+      const m = re.exec(text);
+      let ctx = '';
+      if (m) {
+        const a = Math.max(0, m.index - 40), b = Math.min(text.length, m.index + m[0].length + 40);
+        ctx = (a ? '…' : '') + esc(text.slice(a, m.index)) + `<del>${esc(m[0])}</del><ins>${esc(to)}</ins>` + esc(text.slice(m.index + m[0].length, b)) + (b < text.length ? '…' : '');
+      }
+      return `<div class="fr-item"><b>${esc(sn.name)}</b> · ${n} time${n === 1 ? '' : 's'}${locked ? ' · private' : ''}<div class="ctx">${ctx}</div></div>`;
+    }).join('') + (hits.length > 50 ? `<p class="hint">…and ${hits.length - 50} more.</p>` : '');
+  }
+  async function doFindReplace() {
+    const re = findRe();
+    const hits = frMatches();
+    if (!re || !hits.length) return;
+    const to = $('#fr-repl').value;
+    await flush(`Before replacing "${$('#fr-find').value}"`);
+    let total = 0;
+    for (const { sn } of hits) {
+      for (const x of [sn, ...(sn.variants || [])]) {
+        if (x.body) x.body = x.body.replace(re, () => { total++; return to; });
+        if (x.html) { const r = replaceInHtml(x.html, re, to); x.html = r.html; if (!x.body) total += r.n; }
+      }
+      sn.updated = Date.now();
+    }
+    await flush();
+    renderList();
+    toast(`Replaced ${total} time${total === 1 ? '' : 's'} in ${hits.length} snippet${hits.length === 1 ? '' : 's'}. Undo it from Backup & restore → Earlier versions.`);
+    $('#fr-find').value = '';
+    $('#fr-repl').value = '';
+    renderFindReplace();
+  }
+
+  // Fill from a list: one filled-in copy of a snippet per row.
+  let mmRows = null;
+  function renderMergeSnippets() {
+    const sel = $('#mm-snip');
+    const cur = sel.value;
+    const list = data.snippets.filter((x) => !(x.private && data.settings.pinHash)).sort((a, b) => a.name.localeCompare(b.name));
+    sel.innerHTML = '<option value="">Choose a snippet…</option>' + list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} — ${esc(readable(x.body).replace(/\s+/g, ' ').slice(0, 40))}</option>`).join('');
+    sel.value = cur;
+  }
+  const normKey = (t) => String(t || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+  async function runMerge() {
+    const sn = data.snippets.find((x) => x.id === $('#mm-snip').value);
+    const map = $('#mm-map');
+    const outBox = $('#mm-out');
+    $('#mm-acts').hidden = true;
+    outBox.innerHTML = '';
+    if (!sn) { map.innerHTML = ''; return; }
+    const lookup = core.makeLookup(data.snippets, data.settings.caseSensitive);
+    const fields = core.parseForm(sn.body, (n) => lookup(n));
+    const holes = core.placeholderNames(sn.body);
+    const wanted = [...fields.map((f) => ({ kind: 'form', key: f.key, label: f.label })), ...holes.map((h) => ({ kind: 'ph', key: h, label: h }))];
+    if (!mmRows) {
+      map.innerHTML = wanted.length ? 'Fill-in boxes: ' + wanted.map((w) => `<span class="tag">${esc(w.label)}</span>`).join('') + ' <span class="hint">Now choose a file with these as column names.</span>'
+        : '<span class="hint">This snippet has no fill-in boxes or %placeholders%, so every copy would be the same.</span>';
+      return;
+    }
+    const head = mmRows[0].map(normKey);
+    const col = (w) => head.findIndex((h) => h === normKey(w.label) || h === normKey(w.key));
+    map.innerHTML = wanted.map((w) => `<span class="tag${col(w) < 0 ? ' miss' : ''}" title="${col(w) < 0 ? 'No column with this name: left blank' : 'From column ' + esc(mmRows[0][col(w)])}">${esc(w.label)}${col(w) < 0 ? ' (no column)' : ''}</span>`).join('');
+    const rows = mmRows.slice(1).filter((r) => r.some((x) => String(x || '').trim()));
+    const results = [];
+    for (const r of rows.slice(0, 500)) {
+      const form = {};
+      const val = (w) => { const i = col(w); return i < 0 ? '' : String(r[i] ?? ''); };
+      fields.forEach((f) => { const w = wanted.find((x) => x.kind === 'form' && x.key === f.key); const v = val(w); form[f.key] = f.type === 'check' ? /^(1|y|yes|true|x|✓)$/i.test(v.trim()) : v; });
+      const ctx = { getSnippet: (n) => lookup(n), me: data.settings.me || {}, holidays: data.settings.holidays || [], form, getClipboard: async () => '' };
+      let text = (await core.expandBody(sn.body, ctx)).text.split(core.TAB_MARK).join('\t');
+      holes.forEach((h) => { const v = val({ key: h, label: h }); if (v) text = text.split('%' + h + '%').join(v); });
+      results.push(text.replace(/\u0002/g, ''));
+    }
+    outBox.innerHTML = results.map((t, i) => `<div class="mm-row"><pre>${esc(t)}</pre><button class="btn sm" data-mm="${i}">${icon('copy')}Copy</button></div>`).join('');
+    outBox.onclick = async (e) => {
+      const b = e.target.closest('[data-mm]');
+      if (!b) return;
+      await navigator.clipboard.writeText(results[+b.dataset.mm]);
+      b.innerHTML = icon('check') + 'Copied';
+    };
+    $('#mm-acts').hidden = !results.length;
+    $('#mm-count').textContent = `${results.length} cop${results.length === 1 ? 'y' : 'ies'}` + (rows.length > 500 ? ' (the first 500 rows)' : '');
+    $('#mm-copyall').onclick = async () => { await navigator.clipboard.writeText(results.join('\n\n')); toast(`Copied all ${results.length}`); };
+    $('#mm-download').onclick = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([results.join('\n\n----------\n\n')], { type: 'text/plain' }));
+      a.download = `${sn.name}-filled.txt`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    };
+  }
+
+  // Go links: "sh go pto" in the address bar.
+  function renderGoLinks() {
+    const links = data.settings.goLinks || [];
+    $('#go-list').innerHTML = links.length ? links.map(([n, u], i) => `<div class="go-item"><b>go ${esc(n)}</b><a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a><button class="icon-btn" data-go-del="${i}" title="Remove">${icon('trash')}</button></div>`).join('')
+      : '<p class="hint">No go links yet.</p>';
+  }
+
+  // Recent expansions (kept by SnipHawk's background, on this computer).
+  async function renderExpansions() {
+    const list = (await chrome.storage.local.get('sh_expansions')).sh_expansions || [];
+    const when = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(); };
+    $('#exp-list').innerHTML = list.length ? list.map((x, i) => `<div class="exp-item"><b>${esc(x.name)}</b><span class="t">${esc(x.site || '')}${x.text ? ' · ' + esc(x.text.slice(0, 90)) : ''}</span><small>${when(x.time)}</small>${x.text ? `<button class="icon-btn" data-exp="${i}" title="Copy">${icon('copy')}</button>` : ''}</div>`).join('')
+      : `<p class="hint">${data.settings.expansionLog === false ? 'Turned off in Settings → Typing helpers.' : 'Nothing yet.'}</p>`;
+    $('#exp-list').onclick = async (e) => {
+      const b = e.target.closest('[data-exp]');
+      if (!b) return;
+      await navigator.clipboard.writeText(list[+b.dataset.exp].text);
+      toast('Copied');
+    };
+  }
+
+  function wireTools() {
+    ['#fr-find', '#fr-repl'].forEach((id) => $(id).addEventListener('input', renderFindReplace));
+    ['#fr-case', '#fr-word'].forEach((id) => $(id).addEventListener('change', renderFindReplace));
+    $('#fr-go').addEventListener('click', doFindReplace);
+    $('#mm-snip').addEventListener('change', runMerge);
+    $('#mm-pick').addEventListener('click', () => $('#mm-file').click());
+    $('#mm-file').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try { mmRows = await SH.sheet.readSheetFile(file); } catch (err) { toast('Couldn\'t read that file: ' + (err.message || err), 'error'); return; }
+      if (!mmRows || mmRows.length < 2) { toast('That file needs a header row and at least one more row', 'error'); mmRows = null; return; }
+      $('#mm-file-name').textContent = `${file.name} · ${mmRows.length - 1} row${mmRows.length === 2 ? '' : 's'}`;
+      runMerge();
+    });
+    $('#go-add').addEventListener('click', () => {
+      const n = $('#go-name').value.trim().toLowerCase().replace(/^go\s+/, '');
+      let u = $('#go-url').value.trim();
+      if (u && !/^[a-z]+:\/\//i.test(u)) u = 'https://' + u;
+      if (!n || /\s/.test(n) || !u) { toast('Give it a one-word name and an address', 'error'); return; }
+      data.settings.goLinks = [...(data.settings.goLinks || []).filter(([x]) => x !== n), [n, u]];
+      $('#go-name').value = ''; $('#go-url').value = '';
+      flush(); renderGoLinks();
+    });
+    $('#go-list').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-go-del]');
+      if (!b) return;
+      data.settings.goLinks.splice(+b.dataset.goDel, 1);
+      flush(); renderGoLinks();
+    });
+    $('#exp-clear').addEventListener('click', async () => { await chrome.storage.local.remove('sh_expansions'); renderExpansions(); });
   }
 
   boot();

@@ -24,6 +24,7 @@
         <button data-view="settings"><span data-icon="settings"></span>Settings</button>
         <button data-view="blocklist"><span data-icon="block"></span>Blocked sites</button>
         <button data-view="backup"><span data-icon="backup"></span>Backup &amp; restore</button>
+        <button data-view="tools"><span data-icon="wand"></span>Tools</button>
         <button data-view="cheat"><span data-icon="braces"></span>Cheat sheet</button>
         <button data-view="help"><span data-icon="help"></span>Help &amp; macros</button>
         <button data-view="about"><span data-icon="info"></span>About</button>
@@ -125,6 +126,22 @@
 
           <div class="card">
             <h2><span data-icon="wand"></span>Typing helpers</h2>
+            <div class="row">
+              <div><b>Fill-in forms remember your answers</b><small>A snippet that asks questions starts with what you typed last time (not for private snippets).</small></div>
+              <label class="switch"><input type="checkbox" id="set-rememberans"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Suggest a snippet for reply boxes</b><small>When you click into an empty reply box, SnipHawk suggests snippets that fit the email or page. Worked out on this computer.</small></div>
+              <label class="switch"><input type="checkbox" id="set-suggestsnip"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Keep recent expansions</b><small>Your last 20 expansions, on this computer only, in Tools and the toolbar button.</small></div>
+              <label class="switch"><input type="checkbox" id="set-explog"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Screen-share mode</b><small>Hides snippet text, clipboard items and My info while you present. The eye button in the toolbar popup turns it on and off.</small></div>
+              <label class="switch"><input type="checkbox" id="set-privacy"><span class="track"></span></label>
+            </div>
             <div class="row">
               <div><b>Backspace undoes an expansion</b><small>Right after a snippet expands, Backspace brings back what you typed.</small></div>
               <label class="switch"><input type="checkbox" id="set-undo"><span class="track"></span></label>
@@ -242,6 +259,34 @@
 
           <div class="card">
             <h2><span data-icon="link"></span>ServiceNow</h2>
+            <div class="row">
+              <div><b>Warn about internal notes in customer comments</b><small>When something in Additional comments looks internal ("work note", "internal", a password…), a warning shows under the box.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snguard"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Check spelling and tone in customer comments and emails</b><small>Typos, ALL CAPS, !!!, missing greeting or sign-off. "Fix typos" fixes them in one click.</small></div>
+              <label class="switch"><input type="checkbox" id="set-sntone"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Checklist when you resolve</b><small>Setting State to Resolved or Closed lists what's still missing: resolution code, notes, required fields.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snresolve"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>SLA countdown on the SnipHawk bar</b><small>The bar's dot turns orange an hour before the SLA is due and red 15 minutes before or once breached.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snsla"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Copy ticked rows from lists</b><small>Tick rows in a ServiceNow list and a button copies them as a table for email, Teams or Excel.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snlist"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Call timer fills Time worked</b><small>[[%timerstop]] also puts the call's length in the ticket's Time worked.</small></div>
+              <label class="switch"><input type="checkbox" id="set-sntime"><span class="track"></span></label>
+            </div>
+            <div class="row">
+              <div><b>Remember tickets I open</b><small>Recent tickets in the toolbar button, other tickets from the same caller on the bar, and the list of tickets you worked on today. On this computer only.</small></div>
+              <label class="switch"><input type="checkbox" id="set-snrecent"><span class="track"></span></label>
+            </div>
             <div class="row">
               <div><b>Your ServiceNow address</b><small>For ticket links, like <code>yourcompany.service-now.com</code>. Nothing is sent there; it's only used to build links.</small></div>
               <input class="input narrow" id="set-snbase" placeholder="company.service-now.com" style="width:260px">
@@ -371,6 +416,59 @@
         </div>
       </section>
 
+      <section class="view" id="view-tools">
+        <header class="view-head"><div><h1>Tools</h1><p class="sub">Change many snippets at once, make one copy per row of a list, your go links and recent expansions.</p></div></header>
+        <div class="cards">
+          <div class="card">
+            <h2><span data-icon="search"></span>Find and replace in every snippet</h2>
+            <div class="fr-grid">
+              <input class="input" id="fr-find" placeholder="Find, like 555-0100 or your old title" spellcheck="false">
+              <input class="input" id="fr-repl" placeholder="Replace with" spellcheck="false">
+            </div>
+            <div class="inline" style="margin-top:8px">
+              <label class="mini-chk"><input type="checkbox" id="fr-case">Match capitals</label>
+              <label class="mini-chk"><input type="checkbox" id="fr-word">Whole words only</label>
+              <span class="grow"></span>
+              <button class="btn primary sm" id="fr-go" disabled>Replace</button>
+            </div>
+            <div class="fr-list" id="fr-list"></div>
+          </div>
+          <div class="card">
+            <h2><span data-icon="grid"></span>Fill from a list</h2>
+            <p class="hint" style="margin-top:-4px">Pick a snippet and an Excel or CSV file. Each row becomes one filled-in copy: column names match the snippet's fill-in boxes (<code>[[%input(Name)]]</code>) and placeholders (<code>%name%</code>).</p>
+            <div class="inline">
+              <select class="input" id="mm-snip" style="max-width:280px"></select>
+              <button class="btn sm" id="mm-pick"><span data-icon="upload"></span>Choose a file</button>
+              <input type="file" id="mm-file" accept=".xlsx,.csv,.tsv,.txt" hidden>
+              <span class="hint" id="mm-file-name"></span>
+            </div>
+            <div class="mm-map" id="mm-map"></div>
+            <div class="inline" id="mm-acts" hidden style="margin-top:10px">
+              <button class="btn primary sm" id="mm-copyall"><span data-icon="copy"></span>Copy all</button>
+              <button class="btn sm" id="mm-download"><span data-icon="download"></span>Download as a text file</button>
+              <span class="hint" id="mm-count"></span>
+            </div>
+            <div class="mm-out" id="mm-out"></div>
+          </div>
+          <div class="card">
+            <h2><span data-icon="link"></span>Go links</h2>
+            <p class="hint" style="margin-top:-4px">In the address bar, type <kbd>sh</kbd>, a space, then <code>go</code> and the name (<code>sh go pto</code>) and press Enter to open the page. Put <code>%s</code> in an address to fill in what you type after the name: <code>…/browse/%s</code> with <code>sh go jira ABC-12</code>.</p>
+            <div class="go-list" id="go-list"></div>
+            <div class="inline" style="margin-top:8px">
+              <input class="input" id="go-name" placeholder="pto" style="width:140px" spellcheck="false">
+              <input class="input grow" id="go-url" placeholder="https://…" spellcheck="false">
+              <button class="btn sm" id="go-add"><span data-icon="plus"></span>Add</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2><span data-icon="history"></span>Recent expansions</h2>
+            <p class="hint" style="margin-top:-4px">Your last 20 expansions, on this computer only. Private snippets aren't shown. The toolbar button lists them too, to put one in again.</p>
+            <div class="exp-list" id="exp-list"></div>
+            <div class="inline" style="margin-top:8px"><button class="btn sm ghost" id="exp-clear">Clear the list</button></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Help -->
       <section class="view" id="view-cheat">
         <header class="view-head"><div><h1>Cheat sheet</h1><p class="sub">Every code you can put in a snippet, with what it does. Click a code to copy it.</p></div>
@@ -403,6 +501,7 @@
 
   <script src="lib/extras.js"></script>
   <script src="lib/core.js"></script>
+  <script src="lib/qr.js"></script>
   <script src="lib/rich.js"></script>
   <script src="lib/store.js"></script>
   <script src="lib/packs.js"></script>

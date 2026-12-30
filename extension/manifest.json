@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SnipHawk",
   "short_name": "SnipHawk",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Text expander with fill-in forms, smart suggestions and time-saved insights: type a short abbreviation, press Shift+Space, get the full text.",
   "author": "Bytehawk Studio",
   "homepage_url": "https://github.com/adamglassner/SnipHawk",
@@ -37,7 +37,8 @@
     "alarms",
     "downloads",
     "downloads.ui",
-    "notifications"
+    "notifications",
+    "sidePanel"
   ],
   "omnibox": {
     "keyword": "sh"
@@ -50,6 +51,7 @@
       "js": [
         "lib/extras.js",
         "lib/core.js",
+        "lib/qr.js",
         "lib/rich.js",
         "lib/store.js",
         "content.js"
@@ -82,6 +84,15 @@
       },
       "description": "Copy a summary of the ServiceNow ticket on screen"
     },
+    "paste-plain": {
+      "description": "Paste what you copied as plain text (set a key in your browser's shortcut settings)"
+    },
+    "drafts": {
+      "description": "Get back text you typed in this box (set a key in your browser's shortcut settings)"
+    },
+    "side-panel": {
+      "description": "Open the SnipHawk side panel (set a key in your browser's shortcut settings)"
+    },
     "copy-fields": {
       "description": "Pick fields from the ServiceNow ticket on screen to copy (set a key in your browser's shortcut settings)"
     },
@@ -90,6 +101,27 @@
         "default": "Alt+Shift+N"
       },
       "description": "Add the ServiceNow ticket on screen to TaskHawk"
+    },
+    "sn-save": {
+      "description": "ServiceNow: Save (set a key in your browser's shortcut settings)"
+    },
+    "sn-update": {
+      "description": "ServiceNow: Update (set a key in your browser's shortcut settings)"
+    },
+    "sn-resolve": {
+      "description": "ServiceNow: Resolve (set a key in your browser's shortcut settings)"
+    },
+    "sn-worknote": {
+      "description": "ServiceNow: go to Work notes (set a key in your browser's shortcut settings)"
+    },
+    "sn-assign": {
+      "description": "ServiceNow: assign to me (set a key in your browser's shortcut settings)"
+    },
+    "sn-fill": {
+      "description": "ServiceNow: fill the ticket from what you copied (set a key in your browser's shortcut settings)"
     }
+  },
+  "side_panel": {
+    "default_path": "popup.html?panel=1"
   }
 }

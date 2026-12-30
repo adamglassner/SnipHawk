@@ -283,6 +283,7 @@
       timer: async (what) => {
         const ms = await bg({ type: 'timer', what }).then((res) => (res && res.ms) || 0);
         if (what === 'stop' && ms > 0 && settings.thCalls !== false) logCall(ms, el);
+        if (what === 'stop' && ms > 0) fillTimeWorked(ms);
         return ms;
       },
       addTask: (t) => addTicketAwareTask(t, el),
@@ -290,11 +291,27 @@
       doneToday: async () => { const r = await bg({ type: 'thAll', query: { done: 'today' } }); return (r && r.list) || []; },
       taskDone: () => completeTicketTasks(true),
       checklist: (name) => makeChecklist(name, el),
+      qrImage: (text) => qrPng(text),
       remind: (at, note) => new Promise((r) => {
         const rec = { number: ticketNumberHere(), title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })() };
         try { chrome.runtime.sendMessage({ type: 'remind', at, note, url: topUrl(), number: rec.number, title: rec.title }, () => { void chrome.runtime.lastError; r(); }); } catch (e) { r(); }
       }),
     };
+  }
+
+  /** A QR code as a PNG picture (data: link) for formatted boxes. */
+  function qrPng(text) {
+    const m = globalThis.SH.qr.qrMatrix(text);
+    const scale = 6;
+    const n = m.length + 8;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = n * scale;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = '#000';
+    m.forEach((row, y) => row.forEach((dark, x) => { if (dark) g.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale); }));
+    return cv.toDataURL('image/png');
   }
 
   function report(type, extra) {
@@ -321,6 +338,8 @@
     const ctx = expandCtx(el);
     // Markdown snippets go in formatted where formatting is allowed.
     if (sn.markdown && !sn.html && !isField(el)) sn = { ...sn, html: core.markdownToHtml(sn.body) };
+    // A plain snippet with a QR code still gets the picture in formatted boxes.
+    if (!sn.html && !isField(el) && /\[\[\s*%qr\(/i.test(sn.body)) sn = { ...sn, html: String(sn.body).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])).replace(/\n/g, '<br>') };
 
     // Fill-in forms: ask first; the abbreviation stays if you cancel.
     const fields = core.parseForm(sn.html && !isField(el) ? sn.html : sn.body, ctx.getSnippet);
@@ -337,15 +356,20 @@
 
     let insertedLength;
     let simple;
+    let insertedText = '';
     if (sn.html && !isField(el)) {
       const r = await insertFormatted(el, sn, replaceLength, ctx);
       insertedLength = r.length;
       simple = !r.placeholders;
+      insertedText = r.text || '';
     } else {
       const r = await insertPlain(el, sn, replaceLength, ctx);
       insertedLength = r.length;
       simple = !r.placeholders && !r.split;
+      insertedText = r.text || '';
     }
+    // Recent expansions (Tools, and the toolbar button): what went in, where. Private snippets: name only.
+    if (settings.expansionLog !== false) report('expanded', { id: snippet.id, name: snippet.name, site: (() => { try { return new URL(topUrl()).hostname; } catch (e) { return location.hostname; } })(), text: snippet.private ? '' : String(insertedText).replace(/\u0002/g, '').slice(0, 2000) });
 
     report('stat', { id: snippet.id, saved: insertedLength - replaceLength - (via === 'hotkey' ? 1 : 0), sn: looksLikeServiceNow() ? ticketTypeHere() : '' });
     core.placeholderNames(sn.body).forEach((n) => insertedBlanks.add(n));
@@ -365,7 +389,8 @@
       if (replaceLength) insertText(el, '');
       const steps = core.actionSteps(text.split(core.TAB_MARK).join('\t'));
       await runSteps(el, steps);
-      return { length: steps.filter((x) => x.type === 'text').reduce((a, x) => a + x.value.length, 0), placeholders: true, split: true };
+      const typed = steps.filter((x) => x.type === 'text').map((x) => x.value).join('');
+      return { length: typed.length, placeholders: true, split: true, text: typed };
     }
 
     // A box that only takes so many characters: say so when the snippet doesn't fit.
@@ -401,7 +426,7 @@
       session = null;
       if (caretInLast >= 0) moveCaret(el, caretInLast - last.length);
     }
-    return { length: parts.join('').length, placeholders: names.length > 0 || caretInLast >= 0, split: parts.length > 1 };
+    return { length: parts.join('').length, placeholders: names.length > 0 || caretInLast >= 0, split: parts.length > 1, text: parts.join('\n') };
   }
 
   /** Formatted snippets keep their fonts, colors and layout in rich editors (Gmail, Outlook, etc.). */
@@ -442,7 +467,7 @@
       session = null;
       if (hasCaret) removeMarker(el, true);
     }
-    return { length: plain.length, placeholders: names.length > 0 || hasCaret };
+    return { length: plain.length, placeholders: names.length > 0 || hasCaret, text: plain };
   }
 
   /** Removes the [[%c]] marker from a rich editor, optionally leaving the cursor there. */
@@ -746,6 +771,7 @@
     const sig = JSON.stringify([keys, fields]);
     if (sig === lastSnap) return;
     lastSnap = sig;
+    noteTicketSeen(false);
     const labels = {};
     const order = Object.keys(fields);
     try { for (const f of ticketFields()) labels[f.key] = f.label; } catch (e) { /* just the keys then */ }
@@ -1154,7 +1180,8 @@
 
   function showSnBar() {
     if (snBar || !active || settings.snBar === false || !looksLikeServiceNow() || !document.body) return;
-    const isRecord = isEmailWindow() || (idsHere(false).length && ticketNumberHere());
+    const newForm = /[?&]sys_id=-1\b/.test(location.search) || /\/record\/[a-z0-9_]+\/-1\b/i.test(location.pathname);
+    const isRecord = isEmailWindow() || ((idsHere(false).length || newForm) && ticketNumberHere());
     if (!isRecord) return;
     if (window !== window.top) { try { if (window.top.document.querySelector('sniphawk-bar')) return; } catch (e) { /* other site */ } }
     const c = palette(window);
@@ -1198,22 +1225,77 @@
       .seg div { flex: 1; text-align: center; padding: 5px 4px; font-size: 12px; color: ${c.text2}; cursor: pointer; }
       .seg div + div { border-left: 1px solid ${c.border}; }
       .seg div.on { background: ${c.soft}; color: ${c.text}; font-weight: 600; }
+      .dot.has-note { box-shadow: 0 0 0 2px ${c.bg}, 0 0 0 3.5px #eab308; }
+      .dot.sla-warn { background: #f59e0b; }
+      .dot.sla-bad { background: #dc2626; }
+      .note { margin: 4px; padding: 7px 9px; border-radius: 8px; background: #fef9c3; color: #422006; font-size: 12px; white-space: pre-wrap; cursor: pointer; max-height: 90px; overflow: auto; }
+      .it.act1 .fx { min-width: 0; }
+      .it.act1 b { display: block; font-weight: 600; font-size: 12.5px; }
+      .it.act1 .pv { display: block; font-size: 11.5px; }
+      .nt { resize: vertical; font-size: 12.5px; }
+      .btn.sla { cursor: default; color: ${c.text}; font-weight: 600; }
       .btn.pri { flex: 1.7; white-space: nowrap; background: ${c.accent}; color: #fff; font-weight: 600; }
       .btn.pri:hover { background: ${c.accent}; color: #fff; filter: brightness(1.08); }
     </style><div class="w"><div class="panel"></div><div class="pill" title="Click to open · drag to move"><span class="grip">⋮⋮</span><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
     const w = root.querySelector('.w');
     const panel = root.querySelector('.panel');
     const type = ticketTypeHere();
+    // Extras on the bar: your private note on this ticket, other tickets from the same person, the SLA.
+    const number = ticketNumberHere();
+    let note = '';
+    let sameWho = [];
+    const loadExtras = async () => {
+      note = number ? await ticketNote(number) : '';
+      const who = findFieldValue('Caller', document.documentElement) || findFieldValue('Requested for', document.documentElement) || '';
+      sameWho = who ? (await recentTickets()).filter((t) => t.number !== number && t.who && t.who.toLowerCase() === who.toLowerCase()).slice(0, 5) : [];
+      root.querySelector('.dot').classList.toggle('has-note', !!note);
+    };
+    loadExtras();
+    let slaText = '';
+    const slaTick = () => {
+      if (settings.snSla === false || !host.isConnected) return;
+      const m = slaMinutesLeft();
+      const dot = root.querySelector('.dot');
+      dot.classList.toggle('sla-bad', m != null && m <= 15);
+      dot.classList.toggle('sla-warn', m != null && m > 15 && m <= 60);
+      slaText = m == null ? '' : m < 0 ? 'SLA breached' : m < 60 ? `SLA: ${Math.round(m)} min left` : m < 1440 ? `SLA: ${Math.floor(m / 60)} h ${Math.round(m % 60)} min left` : `SLA: ${Math.round(m / 1440)} days left`;
+      root.querySelector('.pill').title = 'Click to open · drag to move' + (slaText ? ' · ' + slaText : '');
+    };
+    setTimeout(slaTick, 500);
+    const slaTimer = setInterval(() => { if (!host.isConnected) clearInterval(slaTimer); else slaTick(); }, 60000);
+    const extrasHtml = () => (note ? `<div class="note" data-a="note" title="Your private note (only on this computer). Click to edit.">📝 ${escHtml(note)}</div>` : '')
+      + (sameWho.length ? `<div class="h">Also from ${escHtml(sameWho[0].who)}</div>` + sameWho.map((t) => `<div class="it tk" data-url="${escHtml(t.url)}"><span class="ab">${escHtml(t.number)}</span><span class="pv">${escHtml(t.short || '')}${t.state ? ' · ' + escHtml(t.state) : ''}</span></div>`).join('') : '');
+    const renderTools = () => {
+      panel.classList.remove('wide');
+      panel.innerHTML = `<div class="h">Ticket tools</div>`
+        + [['fill', 'Fill this ticket from what I copied', 'Copy fields from another ticket, an email or a Teams message ("Name: value" lines) first'],
+          ['clone', 'Clone into a new incident', 'A new incident with this ticket\'s caller, description, category…'],
+          ['assign', 'Assign to me', settings.me && settings.me.name ? 'Assigned to: ' + settings.me.name : 'Add your name in Settings → My info'],
+          ['kb', 'Knowledge article draft', 'Copies a problem / cause / fix draft from this ticket'],
+          ['editnote', note ? 'Edit my note on this ticket' : 'Add a private note to this ticket', 'Only on this computer; shows on the bar whenever you open it'],
+          ['eod', 'Copy the tickets I worked on today', 'For a handoff or a Teams update']]
+          .map(([a, t, d]) => `<div class="it act1" data-a="${a}"><div class="fx"><b>${escHtml(t)}</b><span class="pv">${escHtml(d)}</span></div></div>`).join('')
+        + '<div class="act"><div class="btn" data-a="back">Back</div></div>';
+    };
+    const renderNote = () => {
+      panel.classList.add('wide');
+      panel.innerHTML = `<div class="h">My note on ${escHtml(number || 'this ticket')}</div><textarea class="q nt" rows="5" placeholder="Only you see this, on this computer. Like: Dan prefers phone, call after 2 PM"></textarea>`
+        + '<div class="act"><div class="btn" data-a="back">Cancel</div><div class="btn" data-a="delnote">Delete</div><div class="btn pri" data-a="savenote">Save note</div></div>';
+      const ta = panel.querySelector('.nt');
+      ta.value = note;
+      setTimeout(() => ta.focus(), 0);
+    };
     const render = () => {
       panel.classList.remove('wide');
       const forType = activeSnippets.filter((x) => forTicketType(x, type));
       const fav = activeSnippets.filter((x) => x.favorite && !forType.includes(x));
-      const item = (x) => `<div class="it" data-id="${escHtml(x.id)}"><span class="ab">${escHtml(x.name)}</span><span class="pv">${x.private && settings.pinHash ? '••••••' : escHtml(core.humanize(x.body, lookup).replace(/\s+/g, ' ').slice(0, 70))}</span></div>`;
+      const item = (x) => `<div class="it" data-id="${escHtml(x.id)}"><span class="ab">${escHtml(x.name)}</span><span class="pv">${(x.private && settings.pinHash) || settings.privacyMode ? '••••••' : escHtml(core.humanize(x.body, lookup).replace(/\s+/g, ' ').slice(0, 70))}</span></div>`;
       const label = type ? type.toUpperCase() : 'this ticket';
-      panel.innerHTML = (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
+      panel.innerHTML = extrasHtml() + (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
         + (fav.length ? '<div class="h">Favorites</div>' + fav.slice(0, 10).map(item).join('') : '')
         + (!forType.length && !fav.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
         + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="fields">Copy fields…</div><div class="btn" data-a="copy">Copy summary</div></div>'
+        + '<div class="act"><div class="btn" data-a="tools">Ticket tools…</div>' + (slaText ? `<div class="btn sla" title="From the ticket's SLA">${escHtml(slaText)}</div>` : '') + '</div>'
         + (thLinked ? '<div class="act"><div class="btn" data-a="task">Add to TaskHawk</div>' + (/^(ritm|sctask|req)$/.test(type) ? '<div class="btn" data-a="checklist">Onboarding checklist</div>' : '<div class="btn" data-a="done">Tick off its tasks</div>') + '</div>' : '');
     };
     // "Copy fields…": tick the fields you want this time; SnipHawk remembers them for the ticket type.
@@ -1267,7 +1349,7 @@
     });
     panel.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter' && panel.classList.contains('wide')) { e.preventDefault(); copyPicked(); }
+      if (e.key === 'Enter' && panel.classList.contains('wide') && !e.target.classList.contains('nt')) { e.preventDefault(); copyPicked(); }
       if (e.key === 'Escape') w.classList.remove('open');
     });
     openFieldsHere = () => { render(); w.classList.add('open'); renderFields(); };
@@ -1275,7 +1357,7 @@
     let thLinked = false;
     bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); });
     root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
-    panel.addEventListener('mousedown', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
+    panel.addEventListener('mousedown', (e) => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
     // Drag the pill to move the bar anywhere; it stays there on this site (Settings → ServiceNow resets it).
     const pill = root.querySelector('.pill');
     const POS_KEY = 'sh_bar_pos';
@@ -1329,7 +1411,7 @@
     pill.addEventListener('click', (e) => {
       if (dragged) { dragged = false; e.preventDefault(); return; }
       if (e.target.closest('.x')) { host.remove(); snBar = null; snBarHidden = true; return; }
-      if (!w.classList.contains('open')) render();
+      if (!w.classList.contains('open')) { slaTick(); render(); loadExtras().then(() => { if (w.classList.contains('open') && !panel.classList.contains('wide') && !panel.querySelector('.act1')) render(); }); }
       w.classList.toggle('open');
     });
     panel.addEventListener('click', async (e) => {
@@ -1338,6 +1420,23 @@
       const seg = e.target.closest('.seg div');
       if (seg) { fmt = seg.dataset.f; panel.querySelectorAll('.seg div').forEach((d) => d.classList.toggle('on', d === seg)); return; }
       if (btn && btn.dataset.a === 'fields') { renderFields(); return; }
+      if (btn && btn.dataset.a === 'tools') { renderTools(); return; }
+      if (btn && btn.dataset.a === 'savenote') { await saveTicketNote(number, panel.querySelector('.nt').value); await loadExtras(); render(); return; }
+      if (btn && btn.dataset.a === 'delnote') { await saveTicketNote(number, ''); await loadExtras(); render(); return; }
+      const tool = e.target.closest('.act1, .note');
+      if (tool) {
+        const a = tool.dataset.a;
+        if (a === 'note' || a === 'editnote') { if (!number) { flashNote('No ticket number here.'); return; } renderNote(); return; }
+        w.classList.remove('open');
+        if (a === 'fill') fillFromClipboard();
+        else if (a === 'clone') cloneTicket();
+        else if (a === 'assign') assignToMe();
+        else if (a === 'kb') kbDraft();
+        else if (a === 'eod') endOfDayList(true);
+        return;
+      }
+      const tk = e.target.closest('.it.tk');
+      if (tk) { w.classList.remove('open'); if (tk.dataset.url) report('openUrl', { url: tk.dataset.url }); return; }
       if (btn && btn.dataset.a === 'back') { render(); return; }
       if (btn && btn.dataset.a === 'fcopy') { copyPicked(); return; }
       if (btn && (btn.dataset.a === 'fall' || btn.dataset.a === 'fnone')) {
@@ -1346,7 +1445,7 @@
         countLabel();
         return;
       }
-      if (e.target.closest('.fr, .q')) return;
+      if (e.target.closest('.fr, .q, .nt')) return;
       if (btn && btn.dataset.a === 'copy') { w.classList.remove('open'); copyTicketSummary(); return; }
       if (btn && btn.dataset.a === 'task') { w.classList.remove('open'); ticketToTask(); return; }
       if (btn && btn.dataset.a === 'done') { w.classList.remove('open'); completeTicketTasks(true); return; }
@@ -1778,7 +1877,7 @@
   let picker = null;
 
   /** The snippet picker: favorites, this site's and recent snippets, plus emoji (:), clipboard (#) and commands (>). */
-  async function openPicker(el) {
+  async function openPicker(el, startQuery = '') {
     closePicker();
     const doc = el.ownerDocument;
     const win = doc.defaultView;
@@ -1789,6 +1888,11 @@
 
     const stats = await new Promise((r) => { try { chrome.storage.local.get('sh_stats', (g) => r((g && g.sh_stats) || {})); } catch (e) { r({}); } });
     const clips = await new Promise((r) => { try { chrome.runtime.sendMessage({ type: 'clips' }, (res) => { void chrome.runtime.lastError; r((res && res.list) || []); }); } catch (e) { r([]); } });
+    const pins = await new Promise((r) => { try { chrome.storage.local.get('sh_pins', (g) => r((g && g.sh_pins) || [])); } catch (e) { r([]); } });
+    const drafts = await loadDrafts();
+    const hereKey = boxKey(el);
+    const emptyBox = !boxText(el).trim();
+    const suggestedHere = emptyBox && settings.suggestSnippet !== false ? suggestFor(el).map((x) => x.s) : [];
     const uses = (stats && stats.snippets) || {};
     const url = topUrl();
     const siteFolders = new Set(folders.filter((f) => f.sites && core.isBlocked(String(f.sites).split(/[,\s]+/).filter(Boolean), url)).map((f) => f.id));
@@ -1821,7 +1925,7 @@
       <div class="box" role="dialog" aria-label="SnipHawk">
         <div class="top"><span class="logo"></span><input placeholder="Search snippets" aria-label="Search snippets"></div>
         <div class="list" role="listbox"></div>
-        <div class="foot">Enter insert · Esc close · <b>:</b> emoji · <b>#</b> clipboard · <b>&gt;</b> commands</div>
+        <div class="foot">Enter insert · Esc close · <b>:</b> emoji · <b>#</b> clipboard · <b>!</b> lost text · <b>&gt;</b> commands</div>
       </div>`;
     (doc.body || doc.documentElement).appendChild(host);
     const box = root.querySelector('.box');
@@ -1835,7 +1939,9 @@
     const lookupFn = (n) => lookup(n);
     let items = [];
     let sel = 0;
-    const preview = (s) => (s.private ? '••••••' : core.humanize(s.body, lookupFn).slice(0, 90));
+    const preview = (s) => (s.private || settings.privacyMode ? '••••••' : core.humanize(s.body, lookupFn).slice(0, 90));
+    const when = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
+    const draftItem = (d) => ({ kind: 'text', text: d.text, html: `<div class="tx"><div><span class="ab">${escHtml(d.number || d.label || d.site)}</span><span class="tag">${escHtml(when(d.time))}</span></div><div class="pv">${settings.privacyMode ? '••••••' : escHtml(d.text.replace(/\s+/g, ' ').slice(0, 110))}</div></div>` });
     const snipItem = (s) => ({ kind: 'snip', s, html: `<div class="tx"><div>${s.color ? `<span class="dot" style="background:${escHtml(s.color)}"></span>` : ''}<span class="ab">${escHtml(s.name)}</span>${s.favorite ? '<span class="tag">★</span>' : ''}${s.html || s.markdown ? '<span class="tag">Formatted</span>' : ''}</div><div class="pv">${escHtml(preview(s))}</div></div>` });
     let dueTasks = null;
     if (settings.thPicker !== false) {
@@ -1854,6 +1960,20 @@
       ['Open Insights', () => report('openOptions', { hash: '#insights' })],
       ['Copy ticket summary (ServiceNow)', () => copyTicketSummary()],
       ['Copy ticket fields… (ServiceNow)', () => openCopyFields()],
+      ['Paste as plain text', () => pastePlain(el)],
+      ['Fill this ticket from what I copied (ServiceNow)', () => fillFromClipboard()],
+      ['Clone into a new incident (ServiceNow)', () => cloneTicket()],
+      ['Assign to me (ServiceNow)', () => assignToMe()],
+      ['Save (ServiceNow)', () => pressButton(['Save'])],
+      ['Update (ServiceNow)', () => pressButton(['Update'])],
+      ['Resolve (ServiceNow)', () => pressButton(['Resolve', 'Resolve Incident', 'Close Task', 'Close'])],
+      ['Post (ServiceNow)', () => pressButton(['Post', 'Post comment', 'Post work notes'])],
+      ['Go to work notes (ServiceNow)', () => goToBox('Work notes')],
+      ['Go to additional comments (ServiceNow)', () => goToBox('Additional comments')],
+      ['Knowledge article draft from this ticket (ServiceNow)', () => kbDraft()],
+      ['Copy the tickets I worked on today (ServiceNow)', () => endOfDayList(true)],
+      ['Get back lost text', () => setTimeout(() => openPicker(el, '!'), 0)],
+      ['Pin what I copied', async () => { const t = await getClipboard(); if (!t.trim()) { flashNote('Nothing on the clipboard.'); return; } report('pinClip', { text: t }); flashNote('Pinned. Find it in the picker under # and in the toolbar button.'); }],
       ['Add this ticket to TaskHawk', () => ticketToTask()],
       ['Tick off this ticket\'s TaskHawk tasks', () => completeTicketTasks(true)],
       ['Make the onboarding checklist in TaskHawk', () => makeChecklist('Onboarding', el)],
@@ -1866,10 +1986,18 @@
       if (q.startsWith('>')) {
         const qq = q.slice(1).trim();
         sections.push(['Commands', COMMANDS.filter(([n]) => !qq || n.toLowerCase().includes(qq)).map(([n, fn]) => ({ kind: 'cmd', fn, html: `<div class="tx">${escHtml(n)}</div>` }))]);
+      } else if (q.startsWith('!')) {
+        const qq = q.slice(1).trim();
+        const match = (d) => !qq || (d.text + ' ' + d.label + ' ' + d.number + ' ' + d.site).toLowerCase().includes(qq);
+        const here = drafts.filter((d) => d.key === hereKey && match(d));
+        const site = drafts.filter((d) => d.key !== hereKey && d.site === location.hostname && match(d));
+        const other = drafts.filter((d) => d.key !== hereKey && d.site !== location.hostname && match(d));
+        sections.push(['Typed in this box', here.map(draftItem)], ['On this site', site.map(draftItem)], ['Elsewhere', other.map(draftItem)]);
       } else if (q.startsWith('#')) {
         const qq = q.slice(1).trim();
+        sections.push(['Pinned', pins.filter((p) => !qq || p.text.toLowerCase().includes(qq)).map((p) => ({ kind: 'text', text: p.text, html: `<span class="big" style="font-size:14px;color:${c.accent2}">📌</span><div class="tx"><div class="pv" style="color:${c.text}">${settings.privacyMode ? '••••••' : escHtml(p.text.replace(/\s+/g, ' ').slice(0, 120))}</div></div>` }))]);
         sections.push(['Recent copies', clips.map((t, i) => ({ t, i })).filter(({ t }) => !qq || t.toLowerCase().includes(qq))
-          .map(({ t, i }) => ({ kind: 'text', text: t, html: `<span class="big" style="font-size:12px;color:${c.text3}">${i + 1}</span><div class="tx"><div class="pv" style="color:${c.text}">${escHtml(t.replace(/\s+/g, ' ').slice(0, 120))}</div></div>` }))]);
+          .map(({ t, i }) => ({ kind: 'text', text: t, html: `<span class="big" style="font-size:12px;color:${c.text3}">${i + 1}</span><div class="tx"><div class="pv" style="color:${c.text}">${settings.privacyMode ? '••••••' : escHtml(t.replace(/\s+/g, ' ').slice(0, 120))}</div></div>` }))]);
       } else if (q.startsWith(':')) {
         const qq = q.slice(1).trim();
         const ex = SH.extras;
@@ -1888,6 +2016,10 @@
         recent.forEach((s) => shown.add(s.id));
         const rest = activeSnippets.filter((s) => !shown.has(s.id)).sort((a, b) => a.name.localeCompare(b.name));
         const due = (dueTasks || []).slice(0, 6).map((t) => ({ kind: 'cmd', fn: () => { if (t.url) report('openUrl', { url: t.url }); }, html: `<span class="big" style="font-size:12px;color:${c.text3}">${t.due_date && t.due_date < core.formatDate(new Date(), 'YYYY-MM-DD') ? '!' : '•'}</span><div class="tx"><div class="pv" style="color:${c.text}">${escHtml(t.title)}</div></div>` }));
+        const lostHere = drafts.filter((d) => d.key === hereKey);
+        if (emptyBox && lostHere.length) sections.push(['Get back what you typed here', lostHere.slice(0, 2).map(draftItem)]);
+        const sugg = suggestedHere.filter((s) => !typed.includes(s));
+        if (sugg.length) sections.push(['Suggested here', sugg.map(snipItem)]);
         sections.push(['Due today in TaskHawk', due]);
         sections.push(['For this ' + (tType ? tType.toUpperCase() : 'ticket'), typed.map(snipItem)], ['Favorites', fav.map(snipItem)], ['For this site', site.map(snipItem)], ['Recent', recent.map(snipItem)], ['All snippets', rest.slice(0, 60).map(snipItem)]);
       } else {
@@ -1943,6 +2075,7 @@
     const outside = (e) => { if (!e.composedPath().includes(host)) closePicker(); };
     doc.addEventListener('mousedown', outside, true);
     picker = { host, cleanup: () => doc.removeEventListener('mousedown', outside, true) };
+    if (startQuery) input.value = startQuery;
     render();
     input.focus();
   }
@@ -2082,7 +2215,7 @@
   function showHint(el, m) {
     const lookupFn = (n) => lookup(n);
     const rows = m.items.map((x, i) => `<div class="row ${i === 0 ? 'on' : ''}"><span class="ab">${escHtml(x.name)}</span>
-      <span class="pv">${escHtml(x.private ? '••••••' : core.humanize(x.body, lookupFn).slice(0, 70))}</span>${i === 0 ? '<span class="k">Tab</span>' : ''}</div>`).join('');
+      <span class="pv">${escHtml(x.private || settings.privacyMode ? '••••••' : core.humanize(x.body, lookupFn).slice(0, 70))}</span>${i === 0 ? '<span class="k">Tab</span>' : ''}</div>`).join('');
     const b = showBubble(el, 'hint', rows, 0);
     b.word = m.word;
     b.items = m.items;
@@ -2099,6 +2232,8 @@
     if (bubble && bubble.kind === 'picker') return;
     const el = editableOf(path[0]) || editableOf(deepActive());
     if (!el) return;
+    draftSoon(el);
+    checkSoon(el);
     const t = typed.get(el) || { buf: '' };
     if (selfInput) { t.buf += '\n'; typed.set(el, t); return; }
     if (e.inputType === 'insertText' && e.data) t.buf += e.data;
@@ -2188,8 +2323,15 @@
   /* -------------------------------------------------------- fill-in forms */
 
   /** Asks a snippet's fill-in questions. Resolves with { label key: value } or null if cancelled. */
+  const ANSWERS_KEY = 'sh_form_answers';
   function openForm(el, sn, fields) {
-    return new Promise((resolve) => {
+    // eslint-disable-next-line no-async-promise-executor
+    return new Promise(async (resolve) => {
+      // Fill-in forms start with what you typed last time for this snippet (Settings → Typing helpers).
+      const remember = settings.rememberAnswers !== false && !sn.private;
+      let mem = {};
+      if (remember) { try { mem = (((await chrome.storage.local.get(ANSWERS_KEY))[ANSWERS_KEY] || {})[sn.id]) || {}; } catch (e) { mem = {}; } }
+      const defOf = (f) => (Object.prototype.hasOwnProperty.call(mem, f.key) && typeof mem[f.key] === 'string' ? mem[f.key] : f.def);
       closePicker();
       hideBubble();
       const doc = el.ownerDocument;
@@ -2201,12 +2343,12 @@
       const fieldHtml = fields.map((f, i) => {
         const id = 'f' + i;
         if (f.type === 'check') {
-          return `<label class="chk"><input type="checkbox" id="${id}" data-k="${escHtml(f.key)}"><span>${escHtml(f.label)}</span></label>`;
+          return `<label class="chk"><input type="checkbox" id="${id}" data-k="${escHtml(f.key)}"${mem[f.key] === true ? ' checked' : ''}><span>${escHtml(f.label)}</span></label>`;
         }
         let ctl;
-        if (f.type === 'choice') ctl = `<select id="${id}" data-k="${escHtml(f.key)}">${f.options.map((o) => `<option>${escHtml(o)}</option>`).join('')}</select>`;
-        else if (f.type === 'paragraph') ctl = `<textarea id="${id}" data-k="${escHtml(f.key)}" rows="3">${escHtml(f.def)}</textarea>`;
-        else ctl = `<input id="${id}" data-k="${escHtml(f.key)}" value="${escHtml(f.def)}" autocomplete="off">`;
+        if (f.type === 'choice') ctl = `<select id="${id}" data-k="${escHtml(f.key)}">${f.options.map((o) => `<option${mem[f.key] === o ? ' selected' : ''}>${escHtml(o)}</option>`).join('')}</select>`;
+        else if (f.type === 'paragraph') ctl = `<textarea id="${id}" data-k="${escHtml(f.key)}" rows="3">${escHtml(defOf(f) || '')}</textarea>`;
+        else ctl = `<input id="${id}" data-k="${escHtml(f.key)}" value="${escHtml(defOf(f) || '')}" autocomplete="off">`;
         return `<label class="fld"><span>${escHtml(f.label)}</span>${ctl}</label>`;
       }).join('');
       root.innerHTML = `<style>
@@ -2258,6 +2400,15 @@
       const done = (v) => {
         host.remove();
         doc.removeEventListener('keydown', trap, true);
+        if (v && remember) {
+          chrome.storage.local.get(ANSWERS_KEY).then((r) => {
+            const all = r[ANSWERS_KEY] || {};
+            all[sn.id] = v;
+            const ids = Object.keys(all);
+            if (ids.length > 300) delete all[ids[0]];
+            return chrome.storage.local.set({ [ANSWERS_KEY]: all });
+          }).catch(() => {});
+        }
         resolve(v);
       };
       const trap = (e) => {
@@ -2274,7 +2425,7 @@
       root.querySelector('.go').addEventListener('click', () => done(values()));
       root.querySelector('.back').addEventListener('mousedown', (e) => { if (e.target.classList.contains('back')) done(null); });
       preview();
-      setTimeout(() => (ctls[0] || root.querySelector('.go')).focus(), 0);
+      setTimeout(() => { const f = ctls[0] || root.querySelector('.go'); f.focus(); if (f.select && f.value) f.select(); }, 0);
     });
   }
 
@@ -2503,6 +2654,8 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) snapshotSoon(0); });
   setTimeout(() => snapshotSoon(0), 1500);
   window.addEventListener('focusin', trackBox, true);
+  // A clone started from another ticket fills the new form (in the frame that has the form).
+  if (window !== window.top || !document.querySelector('iframe#gsft_main')) { setTimeout(fillCloneIfAny, 1800); setTimeout(fillCloneIfAny, 4200); }
   setTimeout(() => { fillEmailSubject(); if (!snBarHidden) showSnBar(); }, 1600);
   setTimeout(() => { fillEmailSubject(); if (!snBarHidden) showSnBar(); }, 4500);
   setTimeout(() => snapshotSoon(0), 5000);
@@ -2545,6 +2698,527 @@
     },
   };
 
+  /* =========================================================== ServiceNow 1.8 */
+
+  /** Puts a value in a named field ("Assigned to", "Requested for/Caller" tries each). Returns the control or null. */
+  function setNamedField(label, value, opts = {}) {
+    for (const part of String(label).split('/').map((x) => x.trim()).filter(Boolean)) {
+      const c = innerControl(findControl(part, document.documentElement));
+      if (!c) continue;
+      const cur = controlValue(c);
+      if (opts.onlyEmpty && cur && String(cur).trim() && !/^-+\s*none\s*-+$/i.test(String(cur).trim())) return { kept: true, label: part };
+      return setControl(c, value) ? { ok: true, label: part } : { label: part, failed: true };
+    }
+    return null;
+  }
+
+  // Names people use in emails and Teams messages → the ticket fields they mean.
+  const FIELD_ALIASES = {
+    name: ['Caller', 'Requested for'], caller: ['Caller', 'Requested for'], 'requested for': ['Requested for', 'Caller'], user: ['Caller', 'Requested for'],
+    employee: ['Requested for', 'Caller'], requester: ['Caller', 'Requested for'], 'new hire': ['Requested for'],
+    phone: ['Phone', 'Business phone', 'Mobile phone', 'Contact number'], 'phone number': ['Phone', 'Business phone', 'Mobile phone'], mobile: ['Mobile phone', 'Phone'],
+    email: ['Email', 'E-mail'], 'e-mail': ['Email', 'E-mail'], location: ['Location'], office: ['Location'], site: ['Location'], department: ['Department'],
+    issue: ['Short description'], problem: ['Short description'], subject: ['Short description'], summary: ['Short description'], title: ['Short description'],
+    details: ['Description'], message: ['Description'], body: ['Description'], notes: ['Description'],
+    'requested item': ['Requested item', 'Request item', 'Item'], 'request item': ['Request item', 'Requested item', 'Item'],
+    computer: ['Configuration item'], asset: ['Configuration item'], device: ['Configuration item'], ci: ['Configuration item'],
+  };
+  // Never copied into another ticket: they belong to the ticket they came from.
+  const NOT_CLONED = /^(number|state|opened|opened by|created|created by|updated|updated by|resolved|resolved by|closed|closed by|resolution.*|close.*|work notes.*|additional comments.*|comments.*|link to the ticket|latest activity|sla.*|time worked|duration|business duration|made sla|reopen count|watch list|upon (approval|reject).*|approval.*|sys .*|domain|activity|parent|request|request item)$/;
+
+  /** "Label: value" lines (values can run onto more lines), "Label<Tab>value", or a header row plus one row. */
+  function parseLabeled(text) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const pairs = [];
+    if (lines.length >= 2 && lines[0].includes('\t') && lines[1].includes('\t') && !/:\s/.test(lines[0])) {
+      const head = lines[0].split('\t');
+      const row = lines[1].split('\t');
+      head.forEach((h, i) => { if (h.trim() && (row[i] || '').trim()) pairs.push([h.trim(), row[i].trim()]); });
+      return pairs;
+    }
+    for (const line of lines) {
+      const m = line.match(/^\s*([A-Za-z][\w ./()&'-]{0,40}?)\s*(?::|\t)\s*(.*)$/);
+      if (m && !/^https?$/i.test(m[1])) pairs.push([m[1].trim(), m[2]]);
+      else if (pairs.length) pairs[pairs.length - 1][1] += '\n' + line;
+    }
+    return pairs.map(([k, v]) => [k, v.replace(/\s+$/, '')]).filter(([, v]) => v.trim());
+  }
+
+  /** Fills this ticket's empty fields from pairs. Fields that already have something are kept. */
+  function fillFromPairs(pairs, opts = {}) {
+    const filled = [], kept = [], missing = [];
+    const done = new Set();
+    for (const [label, value] of pairs) {
+      const key = normLabel(label);
+      if (!key || key === 'number' || NOT_CLONED.test(key)) continue;
+      const tries = [label, ...(FIELD_ALIASES[key] || [])].filter((x) => !done.has(normLabel(x)));
+      let r = null;
+      for (const t of tries) { r = setNamedField(t, value.trim(), { onlyEmpty: opts.overwrite !== true }); if (r) break; }
+      if (!r) { missing.push(label); continue; }
+      done.add(normLabel(r.label));
+      if (r.kept) kept.push(r.label); else if (r.ok) filled.push(r.label); else missing.push(label);
+    }
+    return { filled, kept, missing };
+  }
+  function reportFill(r, what) {
+    if (!r.filled.length && !r.kept.length) { flashNote(`Nothing to fill: no field names from ${what} match this form.`, 4200); return; }
+    flashNote(`Filled ${r.filled.length}: ${r.filled.join(', ') || 'none'}` + (r.kept.length ? ` · kept what's already in ${r.kept.join(', ')}` : '') + (r.missing.length ? ` · not on this form: ${r.missing.slice(0, 5).join(', ')}` : ''), 6500);
+  }
+
+  /** Bar / picker: fill this ticket from what you copied (Copy fields, an email, a Teams message…). */
+  async function fillFromClipboard() {
+    const text = await getClipboard();
+    const pairs = parseLabeled(text);
+    if (!pairs.length) { flashNote('Copy some "Name: value" lines first (Copy fields…, an email or a Teams message).', 4500); return; }
+    reportFill(fillFromPairs(pairs), 'what you copied');
+  }
+
+  /** Bar: opens a new incident with this ticket's details filled in. */
+  async function cloneTicket() {
+    const fields = ticketFields().filter((f) => !NOT_CLONED.test(f.key));
+    if (!fields.length) { flashNote('No fields found to clone.'); return; }
+    const from = ticketNumberHere();
+    await chrome.storage.local.set({ sh_clone: { pairs: fields.map((f) => [f.label, f.value]), from, time: Date.now() } });
+    const url = `${location.origin}/incident.do?sys_id=-1&sysparm_sh_clone=1`;
+    window.open(url, '_blank');
+    flashNote('Opening a new incident with ' + fields.length + ' fields from ' + (from || 'this ticket') + '…');
+  }
+  /** On a new record: fill it from a clone started in the last 2 minutes. */
+  async function fillCloneIfAny() {
+    if (!looksLikeServiceNow()) return;
+    const newForm = /[?&]sys_id=-1\b/.test(location.search) || /\/record\/[a-z0-9_]+\/-1\b/i.test(location.pathname);
+    if (!newForm) return;
+    let c;
+    try { c = (await chrome.storage.local.get('sh_clone')).sh_clone; } catch (e) { return; }
+    if (!c || Date.now() - c.time > 120000) return;
+    if (!findControl('Short description', document.documentElement)) return; // the form isn't in this frame
+    await chrome.storage.local.remove('sh_clone');
+    const r = fillFromPairs(c.pairs);
+    reportFill(r, c.from || 'the other ticket');
+    if (c.from) setTimeout(() => { const w = innerControl(findControl('Work notes', document.documentElement)); if (w && !controlValue(w)) setControl(w, 'Cloned from ' + c.from); }, 300);
+  }
+
+  /** Bar / picker: Assigned to = you (My info → Name). */
+  function assignToMe() {
+    const me = String((settings.me || {}).name || '').trim();
+    if (!me) { flashNote('Add your name in SnipHawk → Settings → My info first.'); return; }
+    const r = setNamedField('Assigned to', me);
+    flashNote(r && r.ok ? `Assigned to ${me}. Pick your name from the list if ServiceNow shows one, then save.` : 'No "Assigned to" field on this page.', 4200);
+  }
+
+  /** [[%timerstop]] also puts the time in the ticket's Time worked (when the form has one). */
+  function fillTimeWorked(ms) {
+    if (settings.snTimeWorked === false || !looksLikeServiceNow() || !(ms > 0)) return;
+    const c = innerControl(findControl('Time worked', document.documentElement));
+    if (!c) return;
+    const t = Math.round(ms / 1000);
+    const hms = [Math.floor(t / 3600), Math.floor((t % 3600) / 60), t % 60].map((n) => String(n).padStart(2, '0')).join(':');
+    // The classic timer field keeps hours, minutes and seconds in three boxes.
+    const root = c.getRootNode();
+    const id = c.id || '';
+    const base = id.replace(/^ni\.|(_hour|_min|_sec)$/g, '');
+    const parts = ['_hour', '_min', '_sec'].map((x) => root.getElementById && root.getElementById(base + x)).filter(Boolean);
+    if (parts.length === 3) { hms.split(':').forEach((v, i) => setControl(parts[i], String(+v))); return; }
+    setControl(c, hms);
+  }
+
+  /** Picker commands and shortcuts: press one of the ticket's buttons by its name. */
+  function pressButton(names, done) {
+    for (const n of names) {
+      const b = findControl(n, document.documentElement, 'button');
+      if (b) { b.click(); if (done) flashNote(done); return true; }
+    }
+    flashNote(`No ${names[0]} button on this page.`);
+    return false;
+  }
+  function goToBox(label) {
+    const c = innerControl(findControl(label, document.documentElement));
+    const ed = c && editableOf(c);
+    if (!ed) { flashNote(`No ${label} box on this page.`); return; }
+    ed.scrollIntoView({ block: 'center' });
+    ed.focus();
+  }
+
+  /** Bar: a knowledge article draft from a resolved ticket: problem, cause, fix. */
+  async function kbDraft() {
+    const get = (...names) => { for (const n of names) { const v = findFieldValue(n, document.documentElement); if (v && v.trim() && !/^-+\s*none\s*-+$/i.test(v.trim())) return v.trim(); } return ''; };
+    const title = get('Short description');
+    const problem = get('Description') || title;
+    const cause = get('Cause', 'Root cause', 'Resolution code', 'Close code');
+    const fix = get('Resolution notes', 'Close notes') || (await lastComment('work notes')) || '';
+    const ci = get('Configuration item', 'Category');
+    if (!title && !problem) { flashNote('Open a ticket with a short description first.'); return; }
+    const sec = (h, t) => (t ? `${h}\n${t}\n` : '');
+    const text = `${title}\n\n` + sec('Applies to', ci) + '\n' + sec('Problem', problem) + '\n' + sec('Cause', cause) + '\n' + sec('Fix', fix || '(how it was fixed)');
+    const html = `<h2>${escHtml(title)}</h2>` + [['Applies to', ci], ['Problem', problem], ['Cause', cause], ['Fix', fix || '(how it was fixed)']].filter(([, v]) => v)
+      .map(([h, v]) => `<h3>${escHtml(h)}</h3><p>${escHtml(v).replace(/\n/g, '<br>')}</p>`).join('');
+    const ok = copyRich(text.replace(/\n{3,}/g, '\n\n').trim(), html);
+    flashNote(ok ? 'Copied a knowledge article draft. Paste it into a new article (Knowledge → Create new).' : 'Couldn\'t copy.', 5000);
+  }
+
+  /** Copies plain text and formatted HTML together (lists, KB drafts). */
+  function copyRich(text, html) {
+    const on = (e) => { e.clipboardData.setData('text/plain', text); e.clipboardData.setData('text/html', html); e.preventDefault(); };
+    document.addEventListener('copy', on, true);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.removeEventListener('copy', on, true);
+    return ok;
+  }
+
+  /* ------------------------------ checks on customer-visible comments and emails */
+
+  const INTERNAL_WORDS = /\b(work ?notes?|internal only|internal|do not share|don'?t (tell|share)|between us|confidential|admin password|password is|pw:|vendor ticket|escalat\w* to (tier|level|l)\s?\d|per (my|our) manager|not billable|our fault|my fault)\b/i;
+  const HARSH_WORDS = /\b(stupid|dumb|obviously|as i (already )?said|per my last|like i said|calm down|your fault|you should have|ridiculous)\b/i;
+  const ACRONYM = /^(INC|RITM|REQ|SCTASK|CHG|PRB|TASK|HTTP|HTTPS|ASAP|FYI|PTO|VPN|URL|USB|HDMI|MFA|SSO|PDF|CSV|XLSX|IT|PC|OK|CEO|CFO|HR|USA|EST|PST|CST|MST|UTC|ID|PIN|IP|DNS|RAM|SSD|HDD|CPU|GPU|LAN|WAN|WIFI|AV|OS|IOS|SMS|IMEI|SIM|MAC|LTE)\d*$/;
+  const isCustomerBox = (label) => /additional comments|customer visible|comments \(customer|^comments$|^reply$/.test(label);
+  const isEmailBody = (label) => isEmailWindow() && /^(body|message)$/.test(label);
+  function commentProblems(text, label) {
+    const out = [];
+    const t = String(text || '').trim();
+    if (!t) return out;
+    const custom = settings.typos || [];
+    if (settings.snBoxGuard !== false && isCustomerBox(label)) {
+      const m = t.match(INTERNAL_WORDS);
+      if (m) out.push({ kind: 'box', text: `This box is customer visible, and it says “${m[0]}”. Should it be a work note?` });
+    }
+    if (settings.snToneCheck === false) return out;
+    const typos = [...new Set((t.match(/[A-Za-z']{3,}/g) || []).filter((w) => core.fixTypo(w, custom, true)))];
+    if (typos.length) out.push({ kind: 'typo', text: 'Typos: ' + typos.slice(0, 5).map((w) => `${w} → ${core.fixTypo(w, custom, true)}`).join(', '), typos });
+    const caps = [...new Set((t.match(/\b[A-Z]{4,}\b/g) || []).filter((w) => !ACRONYM.test(w)))];
+    if (caps.length >= 2 || (t.length > 20 && t === t.toUpperCase() && /[A-Z]/.test(t))) out.push({ kind: 'caps', text: 'ALL CAPS reads as shouting' + (caps.length ? ': ' + caps.slice(0, 3).join(', ') : '') });
+    if (/!{2,}|\?{3,}/.test(t)) out.push({ kind: 'punct', text: 'Several !!! or ??? in a row can sound upset' });
+    const h = t.match(HARSH_WORDS);
+    if (h) out.push({ kind: 'harsh', text: `“${h[0]}” can come across as rude` });
+    if (t.length > 120) {
+      const first = t.split('\n')[0].trim();
+      if (!/^(hi|hello|hey|good (morning|afternoon|evening)|dear|greetings|thanks|thank you)\b/i.test(first)) out.push({ kind: 'greet', text: 'No greeting (Hi …,)' });
+      const tail = t.slice(-160).toLowerCase();
+      const me = String((settings.me || {}).name || '').toLowerCase();
+      if (!/(thanks|thank you|regards|best|cheers|sincerely|have a (good|great|nice))/.test(tail) && !(me && tail.includes(me.split(' ')[0]))) out.push({ kind: 'sign', text: 'No sign-off (Thanks, your name)' });
+    }
+    return out;
+  }
+  let checkHost = null;
+  const checkTimers = new WeakMap();
+  function hideCheck() { if (checkHost) { checkHost.remove(); checkHost = null; } }
+  function checkSoon(el) {
+    if (!looksLikeServiceNow() || (settings.snBoxGuard === false && settings.snToneCheck === false)) return;
+    clearTimeout(checkTimers.get(el));
+    checkTimers.set(el, setTimeout(() => runCheck(el), 900));
+  }
+  function runCheck(el) {
+    if (!el.isConnected) return;
+    let label = '';
+    try { label = normLabel(labelFor(el)) || normLabel(el.getAttribute('aria-label')); } catch (e) { label = ''; }
+    if (!label) { const host = el.getRootNode().host; if (host) label = normLabel(host.getAttribute('label') || host.getAttribute('aria-label')); }
+    if (!isCustomerBox(label) && !isEmailBody(label)) { if (checkHost && checkHost.__el === el) hideCheck(); return; }
+    const probs = commentProblems(boxText(el), label);
+    hideCheck();
+    if (!probs.length) return;
+    const doc = el.ownerDocument;
+    const c = palette(doc.defaultView);
+    const r = el.getBoundingClientRect();
+    const host = doc.createElement('sniphawk-check');
+    host.__el = el;
+    host.style.cssText = `all: initial; position: absolute; z-index: 2147483646; left: ${r.left + doc.defaultView.scrollX}px; top: ${r.bottom + doc.defaultView.scrollY + 3}px;`;
+    const root = host.attachShadow({ mode: 'closed' });
+    const box = probs.some((p) => p.kind === 'box');
+    root.innerHTML = `<style>.c{font:12px/1.4 "Segoe UI",system-ui,sans-serif;background:${c.bg};color:${c.text};border:1px solid ${c.border};border-left:3px solid ${box ? '#dc2626' : c.accent};border-radius:9px;padding:6px 8px 6px 10px;box-shadow:0 6px 18px rgba(0,0,0,.15);max-width:${Math.max(280, Math.min(520, r.width))}px;display:flex;gap:8px;align-items:flex-start}
+      ul{margin:0;padding:0 0 0 14px;flex:1}li{margin:1px 0}.b{cursor:pointer;color:${c.accent2};font-weight:600;white-space:nowrap}.x{cursor:pointer;color:${c.text3};padding:0 3px}</style>
+      <div class="c"><ul>${probs.map((p) => `<li>${escHtml(p.text)}</li>`).join('')}</ul>${probs.some((p) => p.kind === 'typo') ? '<span class="b" data-a="fix">Fix typos</span>' : ''}<span class="x" title="Hide">×</span></div>`;
+    root.addEventListener('mousedown', (e) => e.preventDefault());
+    root.addEventListener('click', (e) => {
+      if (e.target.closest('.x')) { hideCheck(); return; }
+      if (e.target.closest('[data-a="fix"]')) {
+        const custom = settings.typos || [];
+        const fixed = boxText(el).replace(/[A-Za-z']{3,}/g, (w) => core.fixTypo(w, custom, true) || w);
+        if (isField(el)) { el.value = fixed; notifyChanged(el); } else { el.focus(); const sel = getSel(el); const rg = doc.createRange(); rg.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rg); insertText(el, fixed); }
+        runCheck(el);
+      }
+    });
+    (doc.body || doc.documentElement).appendChild(host);
+    checkHost = host;
+  }
+
+  /* ---------------------------------------- resolve checklist (State → Resolved) */
+
+  function onSnChange(e) {
+    if (!active || settings.snResolveCheck === false || !looksLikeServiceNow()) return;
+    const el = e.composedPath ? e.composedPath()[0] : e.target;
+    if (!el || el.tagName !== 'SELECT') return;
+    let label = '';
+    try { label = normLabel(labelFor(el)); } catch (err) { label = ''; }
+    if (label !== 'state' && label !== 'incident state') return;
+    const v = controlValue(el) || '';
+    if (!/resolved|closed|complete/i.test(v)) return;
+    setTimeout(() => {
+      const missing = [];
+      const empty = (...names) => names.every((n) => { const x = findFieldValue(n, document.documentElement); return !x || !x.trim() || /^-+\s*none\s*-+$/i.test(x.trim()); });
+      const has = (n) => !!findControl(n, document.documentElement);
+      if ((has('Resolution code') || has('Close code')) && empty('Resolution code', 'Close code')) missing.push('Resolution code');
+      if ((has('Resolution notes') || has('Close notes')) && empty('Resolution notes', 'Close notes')) missing.push('Resolution notes');
+      // Required fields that are still empty (ServiceNow marks them with a mandatory sign)
+      walkDeep(document.documentElement, (lab) => {
+        if (lab.tagName !== 'LABEL' || missing.length > 8) return;
+        const mand = lab.querySelector('.mandatory, .required-marker, [class*="mandatory"]');
+        if (!mand || !visible(lab) || !visible(mand) || mand.getAttribute('mandatory') === 'false' || /hidden|invisible/.test(mand.className)) return;
+        const cs = mand.ownerDocument.defaultView.getComputedStyle(mand);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        const name = cleanLabel(lab.textContent);
+        if (!name || missing.includes(name) || /^(additional comments|comments|work notes)/i.test(name)) return;
+        const val = findFieldValue(name, document.documentElement);
+        if (!val || !val.trim() || /^-+\s*none\s*-+$/i.test(val.trim())) missing.push(name);
+      });
+      const comment = findFieldValue('Additional comments', document.documentElement) || findFieldValue('Comments', document.documentElement);
+      const tips = [];
+      if (!comment || !comment.trim()) tips.push('nothing for the customer in Additional comments yet');
+      if (missing.length || tips.length) flashNote('Before you resolve: ' + [missing.length ? 'fill in ' + missing.join(', ') : '', ...tips].filter(Boolean).join(' · '), 8000);
+      else flashNote('Ready to resolve: resolution code and notes are filled in.', 2600);
+    }, 250);
+  }
+  window.addEventListener('change', onSnChange, true);
+
+  /* ----------------------------------- recent tickets, private notes, same caller */
+
+  /** Remembers the ticket on screen (Recent tickets in the toolbar button, end of day, same caller). */
+  function noteTicketSeen(worked) {
+    if (settings.snRecent === false || !looksLikeServiceNow() || isEmailWindow()) return;
+    const number = ticketNumberHere();
+    if (!number) return;
+    const g = (...n) => { for (const x of n) { const v = findFieldValue(x, document.documentElement); if (v && v.trim()) return v.trim(); } return ''; };
+    report('snSeen', { t: { number, short: g('Short description').slice(0, 140), who: g('Caller', 'Requested for').slice(0, 80), state: g('State').slice(0, 40), url: topUrl(), worked: !!worked } });
+  }
+  let workedSent = '';
+  window.addEventListener('input', () => {
+    if (!active || !looksLikeServiceNow()) return;
+    const n = ticketNumberHere();
+    if (n && workedSent !== n) { workedSent = n; noteTicketSeen(true); }
+  }, true);
+
+  async function ticketNote(number) {
+    try { return (((await chrome.storage.local.get('sh_ticket_notes')).sh_ticket_notes || {})[number] || {}).text || ''; } catch (e) { return ''; }
+  }
+  async function saveTicketNote(number, text) {
+    const all = (await chrome.storage.local.get('sh_ticket_notes')).sh_ticket_notes || {};
+    if (text.trim()) all[number] = { text, time: Date.now() }; else delete all[number];
+    await chrome.storage.local.set({ sh_ticket_notes: all });
+  }
+  async function recentTickets() {
+    try { return (await chrome.storage.local.get('sh_recent_tickets')).sh_recent_tickets || []; } catch (e) { return []; }
+  }
+
+  /** Today's tickets: the ones you worked on (typed in) today, with their state now. */
+  async function endOfDayList(copy = true) {
+    const day = new Date().toDateString();
+    const list = (await recentTickets()).filter((t) => t.workedAt && new Date(t.workedAt).toDateString() === day);
+    if (!list.length) { flashNote('No tickets worked on today yet (SnipHawk counts the ones you typed in).'); return ''; }
+    const text = `Tickets I worked on today (${core.formatDate(new Date(), 'ddd, MMM D')}):\n` + list.map((t) => `• ${t.number}${t.short ? ' · ' + t.short : ''}${t.state ? ' · ' + t.state : ''}`).join('\n');
+    if (copy) { const ok = await copyText(text); flashNote(ok ? `Copied ${list.length} ticket${list.length === 1 ? '' : 's'} you worked on today.` : 'Couldn\'t copy.'); }
+    return text;
+  }
+
+  /* --------------------------------------------------- SLA countdown on the bar */
+
+  /** "2 Hours 5 Minutes", "1 Day 3 Hours", "02:05:00", "-1 Days" → minutes. */
+  function durationMinutes(t) {
+    const s = String(t || '').trim();
+    if (!s) return null;
+    let m = s.match(/^(-)?(\d+):(\d{2})(?::(\d{2}))?$/);
+    if (m) return (m[1] ? -1 : 1) * (+m[2] * 60 + +m[3] + (+m[4] || 0) / 60);
+    const neg = /^-/.test(s) || /overdue|breach/i.test(s);
+    let total = 0, any = false;
+    s.replace(/(\d+(?:\.\d+)?)\s*(d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi, (x, n, u) => { any = true; const k = u[0].toLowerCase(); total += +n * (k === 'd' ? 1440 : k === 'h' ? 60 : k === 'm' ? 1 : 1 / 60); return x; });
+    return any ? (neg ? -total : total) : null;
+  }
+  /** Minutes until the ticket's SLA is due (negative when breached), from the SLA list or a due-date field. */
+  function slaMinutesLeft() {
+    let best = null;
+    const take = (v) => { if (v != null && !Number.isNaN(v) && (best == null || v < best)) best = v; };
+    walkDeep(document.documentElement, (tb) => {
+      if (tb.tagName !== 'TABLE' || !visible(tb)) return;
+      const heads = [...tb.querySelectorAll('thead th, tr:first-child th')].map((h) => normLabel(h.textContent));
+      const left = heads.findIndex((h) => /^(business )?time left$/.test(h));
+      const breach = heads.findIndex((h) => /^has breached$/.test(h));
+      const stage = heads.findIndex((h) => /^stage$/.test(h));
+      if (left < 0 && breach < 0) return;
+      tb.querySelectorAll('tbody tr').forEach((tr) => {
+        const cells = [...tr.children];
+        const st = stage >= 0 ? normLabel((cells[stage] || {}).textContent) : '';
+        if (/completed|cancel|achieved|paused/.test(st)) return;
+        if (breach >= 0 && /true|yes/i.test((cells[breach] || {}).textContent || '')) take(-1);
+        if (left >= 0) take(durationMinutes((cells[left] || {}).textContent));
+      });
+    });
+    if (best == null) {
+      for (const n of ['SLA due', 'Resolve by', 'Resolution due', 'Response due', 'Due date']) {
+        const v = findFieldValue(n, document.documentElement);
+        const d = v && core.parseFieldDate(v);
+        if (d && !Number.isNaN(d.getTime())) { take((d.getTime() - Date.now()) / 60000); break; }
+      }
+    }
+    return best;
+  }
+
+  /* ------------------------------------------------ copy ticked rows from a list */
+
+  let listHost = null;
+  function tickedRows() {
+    const out = [];
+    walkDeep(document.documentElement, (tb) => {
+      if (tb.tagName !== 'TABLE' || !visible(tb)) return;
+      const rows = [...tb.querySelectorAll('tbody tr')].filter((tr) => { const cb = tr.querySelector('input[type="checkbox"]'); return (cb && cb.checked) || tr.getAttribute('aria-selected') === 'true'; });
+      if (rows.length) out.push({ tb, rows });
+    });
+    return out;
+  }
+  function onListTick() {
+    if (!active || settings.snListCopy === false || !looksLikeServiceNow()) return;
+    setTimeout(() => {
+      const t = tickedRows()[0];
+      if (!t) { if (listHost) { listHost.remove(); listHost = null; } return; }
+      const n = t.rows.length;
+      if (!listHost) {
+        const c = palette(window);
+        listHost = document.createElement('sniphawk-listcopy');
+        listHost.style.cssText = 'all: initial; position: fixed; z-index: 2147483646; left: 50%; bottom: 18px; transform: translateX(-50%);';
+        const root = listHost.attachShadow({ mode: 'closed' });
+        root.innerHTML = `<style>.b{font:600 13px "Segoe UI",system-ui,sans-serif;background:${c.accent};color:#fff;border-radius:999px;padding:8px 16px;cursor:pointer;box-shadow:0 8px 22px rgba(0,0,0,.25)}</style><div class="b"></div>`;
+        listHost.__label = root.querySelector('.b');
+        listHost.__label.addEventListener('mousedown', (e) => e.preventDefault());
+        listHost.__label.addEventListener('click', copyTickedRows);
+        (document.body || document.documentElement).appendChild(listHost);
+      }
+      listHost.__label.textContent = `SnipHawk: copy ${n} row${n === 1 ? '' : 's'} as a table`;
+    }, 50);
+  }
+  function copyTickedRows() {
+    const t = tickedRows()[0];
+    if (!t) return;
+    const headCells = [...(t.tb.querySelector('thead tr') || t.tb.querySelector('tr')).children];
+    const cleanCell = (x) => (x ? (x.innerText || x.textContent || '').replace(/\s+/g, ' ').trim() : '');
+    const keep = headCells.map((h, i) => ({ i, name: cleanCell(h) })).filter((h) => h.name && !h.name.match(/^(select|actions?)$/i));
+    const rows = t.rows.map((tr) => keep.map((h) => cleanCell(tr.children[h.i])));
+    const text = [keep.map((h) => h.name), ...rows].map((r) => r.join('\t')).join('\n');
+    const html = `<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:10pt"><tr>${keep.map((h) => `<th style="background:#f3f4f6;text-align:left">${escHtml(h.name)}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${escHtml(v)}</td>`).join('')}</tr>`).join('')}</table>`;
+    const ok = copyRich(text, html);
+    flashNote(ok ? `Copied ${rows.length} row${rows.length === 1 ? '' : 's'}: paste into an email, Teams or Excel.` : 'Couldn\'t copy.');
+  }
+  window.addEventListener('change', (e) => { const el = e.composedPath ? e.composedPath()[0] : e.target; if (el && el.type === 'checkbox') onListTick(); }, true);
+  window.addEventListener('click', (e) => { const el = e.composedPath ? e.composedPath()[0] : e.target; if (el && el.closest && el.closest('tr[aria-selected], [role="row"], input[type="checkbox"]')) onListTick(); }, true);
+
+  /* ------------------------------------------------ draft rescue (lost typing) */
+
+  // Anything long you type in a box is kept on this computer for 24 hours, so a timed-out ServiceNow
+  // session or a closed tab doesn't lose it. Get it back from the picker (type !) or right-click.
+  const DRAFT_KEY = 'sh_drafts';
+  const draftTimers = new WeakMap();
+  const boxText = (el) => (isField(el) ? el.value : (el.innerText || '')).replace(/\u00a0/g, ' ');
+  function boxKey(el) {
+    let path = '';
+    try { const u = new URL(topUrl()); path = u.hostname + u.pathname + (u.searchParams.get('sys_id') ? '?' + u.searchParams.get('sys_id') : ''); } catch (e) { path = location.hostname; }
+    const name = el.id || el.getAttribute('name') || normLabel(labelFor(el)) || el.getAttribute('aria-label') || (isField(el) ? el.tagName : 'editor');
+    return path + '|' + name;
+  }
+  function draftSoon(el) {
+    if (!active || el.type === 'password' || inCodeEditor(el)) return;
+    clearTimeout(draftTimers.get(el));
+    draftTimers.set(el, setTimeout(() => saveDraft(el), 1500));
+  }
+  async function saveDraft(el) {
+    if (!alive() || !el.isConnected) return;
+    const text = boxText(el).trim();
+    if (text.length < 40 || text.length > 50000) return;
+    const key = boxKey(el);
+    let label = '';
+    try { label = cleanLabel(labelFor(el)).slice(0, 60); } catch (e) { label = ''; }
+    const site = (() => { try { return new URL(topUrl()).hostname; } catch (e) { return location.hostname; } })();
+    const number = looksLikeServiceNow() ? ticketNumberHere() : '';
+    try {
+      const all = ((await chrome.storage.local.get(DRAFT_KEY))[DRAFT_KEY] || []).filter((d) => Date.now() - d.time < 864e5 && d.key !== key);
+      all.unshift({ key, text, time: Date.now(), site, label, number, title: (() => { try { return window.top.document.title; } catch (e) { return document.title; } })().slice(0, 80) });
+      await chrome.storage.local.set({ [DRAFT_KEY]: all.slice(0, 30) });
+    } catch (e) { /* storage gone */ }
+  }
+  async function loadDrafts() {
+    try { return ((await chrome.storage.local.get(DRAFT_KEY))[DRAFT_KEY] || []).filter((d) => Date.now() - d.time < 864e5); } catch (e) { return []; }
+  }
+
+  /* --------------------------------------- suggested snippet for a reply box */
+
+  const STOP = new Set('about above after again against also another because been before being below between both cannot could does doing down during each from further have having here hers herself himself into itself just more most myself once only other ought ours over same should some such than that their theirs them themselves then there these they this those through under until very were what when where which while whom with would your yours yourself thanks thank please hello regards best sent from date subject reply forward wrote dear kind will shall like know need want make sure going good great time today'.split(' '));
+  const wordsOf = (t) => (String(t).toLowerCase().match(/[a-z][a-z0-9'-]{3,}/g) || []).filter((w) => !STOP.has(w));
+  /** The snippets that fit the page best: words they share with what you're replying to. */
+  function suggestFor(el) {
+    let pageText = '';
+    try { pageText = (window.top.document.title || '') + ' ' + (topDocument().body.innerText || '').slice(0, 8000); } catch (e) { pageText = document.title + ' ' + (document.body.innerText || '').slice(0, 8000); }
+    const page = new Map();
+    for (const w of wordsOf(pageText)) page.set(w, (page.get(w) || 0) + 1);
+    if (page.size < 5) return [];
+    const docs = activeSnippets.filter((x) => !x.private && x.body.length > 20).map((x) => ({ s: x, words: new Set(wordsOf(x.name + ' ' + (x.tags || []).join(' ') + ' ' + (x.note || '') + ' ' + core.humanize(x.body, lookup).slice(0, 600))) }));
+    const df = new Map();
+    docs.forEach((d) => d.words.forEach((w) => df.set(w, (df.get(w) || 0) + 1)));
+    const N = docs.length || 1;
+    return docs.map((d) => {
+      let score = 0;
+      const hit = [];
+      d.words.forEach((w) => { if (page.has(w)) { score += Math.log(1 + N / df.get(w)) * Math.min(3, page.get(w)); hit.push(w); } });
+      return { s: d.s, score, hit };
+    }).filter((x) => x.score >= 4 && x.hit.length >= 2).sort((a, b) => b.score - a.score).slice(0, 3);
+  }
+  let suggestHost = null;
+  const suggested = new WeakSet();
+  function hideSuggest() { if (suggestHost) { suggestHost.remove(); suggestHost = null; } }
+  function maybeSuggest(e) {
+    if (!active || settings.suggestSnippet === false || settings.privacyMode) return;
+    const el = editableOf(e.composedPath ? e.composedPath()[0] : e.target);
+    if (!el || suggested.has(el) || (snBar && snBar.contains(el))) return;
+    if (isField(el) && el.tagName === 'INPUT') return; // reply boxes: text areas and editors
+    if (boxText(el).trim().length > 2) return;
+    suggested.add(el);
+    setTimeout(() => {
+      if (deepActive() !== el && !el.contains(deepActive())) return;
+      const best = suggestFor(el);
+      if (!best.length) return;
+      hideSuggest();
+      const doc = el.ownerDocument;
+      const c = palette(doc.defaultView);
+      const r = el.getBoundingClientRect();
+      const host = doc.createElement('sniphawk-suggest');
+      host.style.cssText = `all: initial; position: fixed; z-index: 2147483646; left: ${Math.max(4, Math.min(r.right - 300, doc.defaultView.innerWidth - 310))}px; top: ${Math.min(r.bottom + 4, doc.defaultView.innerHeight - 40)}px;`;
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = `<style>.s{display:flex;gap:6px;align-items:center;font:12px/1.3 "Segoe UI",system-ui,sans-serif;background:${c.bg};color:${c.text2};border:1px solid ${c.border};border-radius:999px;padding:4px 6px 4px 10px;box-shadow:0 6px 18px rgba(0,0,0,.18);max-width:300px}
+        .d{width:8px;height:8px;border-radius:3px;background:${c.accent};flex:none}.b{font:600 12px ui-monospace,Consolas,monospace;color:${c.accent2};cursor:pointer;padding:2px 6px;border-radius:999px}.b:hover{background:${c.soft}}.x{cursor:pointer;color:${c.text3};padding:0 4px}</style>
+        <div class="s"><span class="d"></span>Try ${best.map((b, i) => `<span class="b" data-i="${i}" title="${escHtml(core.humanize(b.s.body, lookup).slice(0, 120))}">${escHtml(b.s.name)}</span>`).join('')}<span class="x" title="Not now">×</span></div>`;
+      root.addEventListener('mousedown', (ev) => ev.preventDefault());
+      root.addEventListener('click', (ev) => {
+        const b = ev.target.closest('.b');
+        if (b) { const sn = best[+b.dataset.i].s; hideSuggest(); el.focus(); insertSnippet(el, sn, 0, 'menu'); return; }
+        if (ev.target.closest('.x')) hideSuggest();
+      });
+      (doc.body || doc.documentElement).appendChild(host);
+      suggestHost = host;
+      const off = () => { hideSuggest(); el.removeEventListener('input', off); el.removeEventListener('blur', blurOff); };
+      const blurOff = () => setTimeout(() => { if (deepActive() !== el) off(); }, 200);
+      el.addEventListener('input', off);
+      el.addEventListener('blur', blurOff);
+      setTimeout(off, 20000);
+    }, 350);
+  }
+  window.addEventListener('focusin', maybeSuggest, true);
+
+  /** Paste what you copied without its formatting (picker, right-click, keyboard shortcut). */
+  async function pastePlain(el) {
+    el = el || editableOf(deepActive());
+    if (!el) { flashNote('Click in a text box first.'); return false; }
+    const text = await getClipboard();
+    if (!text) { flashNote('Nothing on the clipboard.'); return false; }
+    el.focus();
+    insertText(el, text.replace(/\r\n/g, '\n'));
+    if (isField(el)) notifyChanged(el);
+    return true;
+  }
+
   /* ------------------------------------------------- messages (menu, popup) */
 
   try {
@@ -2570,6 +3244,35 @@
       if (msg && msg.type === 'ticketTask') {
         ticketToTask().then((ok) => reply({ ok }), () => reply({ ok: false }));
         return true;
+      }
+      if (msg && msg.type === 'snCmd') {
+        if (!looksLikeServiceNow()) { reply({ ok: false }); return; }
+        const m = { save: () => pressButton(['Save']), update: () => pressButton(['Update']), resolve: () => pressButton(['Resolve', 'Resolve Incident', 'Close Task', 'Close']), worknote: () => goToBox('Work notes'), assign: () => assignToMe(), fill: () => fillFromClipboard() }[msg.what];
+        if (m && (findControl('Short description', document.documentElement) || window === window.top)) m();
+        reply({ ok: !!m });
+        return;
+      }
+      if (msg && msg.type === 'insertText' && typeof msg.text === 'string') {
+        const el = editableOf(deepActive());
+        if (!el) { reply({ ok: false }); return; }
+        el.focus();
+        insertText(el, msg.text);
+        if (isField(el)) notifyChanged(el);
+        reply({ ok: true });
+        return;
+      }
+      if (msg && msg.type === 'pastePlain') {
+        const el = editableOf(deepActive());
+        if (!el && window !== window.top) { reply({ ok: false }); return; }
+        pastePlain(el).then((ok) => reply({ ok }), () => reply({ ok: false }));
+        return true;
+      }
+      if (msg && msg.type === 'drafts') {
+        const el = editableOf(deepActive());
+        if (!el) { if (window === window.top) flashNote('Click in the box you want the text in first.'); reply({ ok: false }); return; }
+        openPicker(el, '!');
+        reply({ ok: true });
+        return;
       }
       if (msg && msg.type === 'copyFields') {
         reply({ ok: openCopyFields() });

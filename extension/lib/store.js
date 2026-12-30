@@ -61,6 +61,18 @@
     thCalls: true,          // [[%timerstop]] logs the call as a done TaskHawk task
     thAutoDone: true,       // resolving a ticket with SnipHawk ticks off its TaskHawk tasks
     thPicker: true,         // TaskHawk tasks due today in the picker
+    rememberAnswers: true,  // fill-in forms start with what you typed last time
+    suggestSnippet: true,   // a suggested snippet when you click into a reply box
+    expansionLog: true,     // keep your last 20 expansions (Recent expansions)
+    privacyMode: false,     // screen-share mode: hide previews and My info
+    goLinks: [],            // go links: [[name, url], ...] — "sh go name" in the address bar
+    snBoxGuard: true,       // warn when something internal goes in a customer-visible comment
+    snResolveCheck: true,   // when State becomes Resolved/Closed, list what's still missing
+    snToneCheck: true,      // spelling and tone check on customer-visible comments
+    snSla: true,            // the SnipHawk bar turns orange/red as the SLA gets close
+    snListCopy: true,       // copy ticked rows from ServiceNow lists
+    snTimeWorked: true,     // [[%timerstop]] also fills the ticket's Time worked
+    snRecent: true,         // remember tickets you open (Recent tickets, same caller, end of day)
     thChecklist: 'Order laptop | -10 business days\nImage laptop | -5 business days\nShip laptop | -3 business days\nCreate accounts | -2 business days\nSend welcome email | -1 business day\nFirst-day check-in | 0',
   };
 
@@ -105,6 +117,7 @@
     if (!settings.me || typeof settings.me !== 'object' || Array.isArray(settings.me)) settings.me = {};
     if (!Array.isArray(settings.typos)) settings.typos = [];
     if (!Array.isArray(settings.holidays)) settings.holidays = [];
+    if (!Array.isArray(settings.goLinks)) settings.goLinks = [];
     const folderIds = new Set((Array.isArray(d.folders) ? d.folders : []).filter((f) => f && f.id).map((f) => f.id));
     const folders = (Array.isArray(d.folders) ? d.folders.filter((f) => f && f.id) : []).map((f) => {
       const o = { id: f.id, name: String(f.name || 'Folder') };

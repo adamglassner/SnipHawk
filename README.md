@@ -83,6 +83,45 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.8
+
+**ServiceNow**
+
+| Feature | What it does |
+|---|---|
+| **Fill from clipboard** | SnipHawk bar → Ticket tools → *Fill this ticket from what I copied*. It reads "Name: value" lines (from Copy fields…, an email or a Teams message) and fills the empty fields. It understands names like Name → Caller/Requested for, Issue → Short description, Phone, Location. Fields that already have something are kept. |
+| **Clone into a new incident** | Opens a new incident with this ticket's caller, description, category and so on, plus a work note "Cloned from INC…". |
+| **Assign to me** | Fills Assigned to with your name from My info. |
+| **Knowledge article draft** | Copies a problem / cause / fix draft from the ticket, ready to paste into a new article. |
+| **Private notes** | A note on a ticket that only you see, on this computer. It shows at the top of the bar whenever you open the ticket. |
+| **Same caller** | The bar lists other tickets you've opened from the same caller or requested-for person. |
+| **Recent tickets** | The toolbar button's *Tickets* tab: tickets you opened, with ✎ on the ones you worked on today. *Copy today's tickets* makes a handoff list. |
+| **SLA countdown** | The bar's dot turns orange an hour before the SLA is due and red 15 minutes before or once breached. Open the bar to see the time left. |
+| **Wrong-box guard** | Warns when something in **Additional comments (Customer visible)** looks internal ("work note", "internal", a password). |
+| **Spelling and tone check** | On customer comments and emails: typos (with *Fix typos*), ALL CAPS, !!!, harsh words, a missing greeting or sign-off. |
+| **Resolve checklist** | Setting State to Resolved or Closed lists what's still missing: resolution code, notes, required fields, a customer comment. |
+| **Copy rows from lists** | Tick rows in a ServiceNow list, then click *SnipHawk: copy N rows as a table* to paste into an email, Teams or Excel. |
+| **Time worked** | `[[%timerstop]]` also fills the ticket's Time worked. |
+| **Button commands** | In the picker (`>`): Save, Update, Resolve, Post, go to Work notes or Additional comments. Each can get its own keyboard shortcut. |
+
+**Everywhere**
+
+| Feature | What it does |
+|---|---|
+| **Side panel** | Open it from the toolbar button's panel icon or by right-clicking. It stays open, follows your tab, and lets you click or drag snippets into the page. |
+| **Pinned clips** | Pin text you paste a lot (right-click → *pin this*, or *Pin what I copied*). Pinned clips are in the picker under `#` and in the toolbar button until you unpin them. |
+| **Scratchpad** | A notes box in the toolbar button that keeps what you type, with *Insert into the page*. |
+| **Draft rescue** | Anything long you type in a box is kept on this computer for 24 hours. If a page times out or closes, get it back with the picker (`!`) or right-click → *get back text I typed*. |
+| **Suggested snippet** | Click into an empty reply box and SnipHawk suggests snippets that fit the email or page you're answering (worked out on your PC). |
+| **Remembered answers** | Fill-in forms start with what you typed last time. |
+| **Recent expansions** | Your last 20 expansions, in Tools and the toolbar button. Click one to put it in again. |
+| **Paste as plain text** | Right-click, the picker, or a shortcut: pastes what you copied without its formatting. |
+| **Screen-share mode** | The eye button in the toolbar button hides snippet text, clipboard items and My info while you present. |
+| **QR codes** | `[[%qr(link)]]`, `[[%qr(wifi:Network:password)]]` or `[[%qr(me)]]` puts a QR code picture in formatted boxes. |
+| **Clock-time sections** | `[[%if(time=after 5pm)]]…[[%endif]]`, plus `before 9am` and `9am-5pm`. |
+| **Tools page** | Find and replace across every snippet (with a preview, and undo from Earlier versions), *Fill from a list* (one filled-in copy per row of an Excel or CSV file), go links (`sh go pto` in the address bar), and recent expansions. |
+| **Snippet tune-up** | Under the editor: word count, reading time, how easy it is to read, old years ("Mentions 2025: still right?"), ALL CAPS, and a link check. |
+
 ### New in 1.7: copy the fields you pick
 
 On an incident, RITM or SCTASK (or in its ⋯ → Email window), click the **SnipHawk** button, then **Copy fields…**. You get a list of every field on the ticket: Number, Requested item, Requested for, Short description, Description, Caller, Priority, Assignment group, catalog variables, and anything else on the form. You also get **Link to the ticket** and **Latest activity**.
