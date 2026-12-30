@@ -1400,7 +1400,8 @@
           ['assign', 'Assign to me', settings.me && settings.me.name ? 'Assigned to: ' + settings.me.name : 'Add your name in Settings → My info'],
           ['kb', 'Knowledge article draft', 'Copies a problem / cause / fix draft from this ticket'],
           ['editnote', note ? 'Edit my note on this ticket' : 'Add a private note to this ticket', 'Only on this computer; shows on the bar whenever you open it'],
-          ['eod', 'Copy the tickets I worked on today', 'For a handoff or a Teams update']]
+          ['eod', 'Copy the tickets I worked on today', 'For a handoff or a Teams update'],
+          ['claude', 'Ask Claude about this ticket', 'Opens claude.ai with your question and the ticket\'s details typed in']]
           .map(([a, t, d]) => `<div class="it act1" data-a="${a}"><div class="fx"><b>${escHtml(t)}</b><span class="pv">${escHtml(d)}</span></div></div>`).join('')
         + '<div class="act"><div class="btn" data-a="back">Back</div></div>';
     };
@@ -1573,6 +1574,7 @@
         else if (a === 'assign') assignToMe();
         else if (a === 'kb') kbDraft();
         else if (a === 'eod') endOfDayList(true);
+        else if (a === 'claude') askClaude(document.documentElement);
         return;
       }
       const tk = e.target.closest('.it.tk');
@@ -2100,6 +2102,7 @@
       ['Open Insights', () => report('openOptions', { hash: '#insights' })],
       ['Copy ticket summary (ServiceNow)', () => copyTicketSummary()],
       ['Copy ticket fields… (ServiceNow)', () => openCopyFields()],
+      ['Ask Claude…', () => setTimeout(() => askClaude(el), 0)],
       ['Paste as plain text', () => pastePlain(el)],
       ['Fill this ticket from what I copied (ServiceNow)', () => fillFromClipboard()],
       ['Clone into a new incident (ServiceNow)', () => cloneTicket()],
@@ -3372,6 +3375,143 @@
   window.addEventListener('change', (e) => { const el = e.composedPath ? e.composedPath()[0] : e.target; if (el && el.type === 'checkbox') onListTick(); }, true);
   window.addEventListener('click', (e) => { const el = e.composedPath ? e.composedPath()[0] : e.target; if (el && el.closest && el.closest('tr[aria-selected], [role="row"], input[type="checkbox"]')) onListTick(); }, true);
 
+  /* ================================================================ Claude */
+
+  // On claude.ai: a "Save to SnipHawk" button under each of Claude's answers, a button for highlighted
+  // text, and the question you started from SnipHawk ("Ask Claude…") typed in for you (you press send).
+  const onClaude = /(^|\.)claude\.ai$/i.test(location.hostname);
+  const CLAUDE_ANSWER = '.font-claude-response, .font-claude-message, [data-testid="assistant-message"]';
+
+  /** Sends an answer (or part of one) to the snippet editor. */
+  function saveToSnipHawk(html, text, template) {
+    const clean = rich.sanitize(html || '');
+    const formatted = /<(b|strong|i|em|u|ul|ol|li|h[1-6]|pre|code|table|a)\b/i.test(clean);
+    report('claudeSave', { body: String(text || '').replace(/\n{3,}/g, '\n\n').trim(), html: formatted ? clean : '', template: !!template });
+  }
+
+  function claudeButtons() {
+    if (!active || settings.claudeButtons === false) return;
+    document.querySelectorAll(CLAUDE_ANSWER).forEach((ans) => {
+      if (ans.parentElement && ans.parentElement.closest(CLAUDE_ANSWER)) return; // the outer one only
+      const streaming = ans.closest('[data-is-streaming="true"]');
+      const next = ans.nextElementSibling;
+      if (next && next.tagName === 'SNIPHAWK-SAVE') { if (streaming) next.remove(); return; }
+      if (streaming || !(ans.innerText || '').trim()) return;
+      const c = palette(window);
+      const host = document.createElement('sniphawk-save');
+      host.style.cssText = 'all: initial; display: block; margin: 6px 0 2px;';
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = `<style>.r{display:flex;gap:6px;font:12px/1.3 "Segoe UI",system-ui,sans-serif}
+        .b{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid ${c.border};background:${c.bg};color:${c.text2};cursor:pointer}
+        .b:hover{border-color:${c.accent};color:${c.text}}.d{width:8px;height:8px;border-radius:3px;background:${c.accent}}</style>
+        <div class="r"><span class="b" data-a="save" title="Make this answer a SnipHawk snippet"><span class="d"></span>Save to SnipHawk</span><span class="b" data-a="tpl" title="Save it, and swap names, ticket numbers and dates for fill-ins so it works on any ticket">Save as a template</span></div>`;
+      root.addEventListener('click', (e) => {
+        const b = e.target.closest('.b');
+        if (!b) return;
+        saveToSnipHawk(ans.innerHTML, ans.innerText, b.dataset.a === 'tpl');
+        b.textContent = 'Opening SnipHawk…';
+      });
+      ans.after(host);
+    });
+  }
+
+  // Highlight part of an answer: a small "Save as snippet" button next to it.
+  let selHost = null;
+  function claudeSelection() {
+    if (selHost) { selHost.remove(); selHost = null; }
+    if (!active || settings.claudeButtons === false) return;
+    const sel = document.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+    if (!node || !node.closest || !node.closest(CLAUDE_ANSWER)) return;
+    const text = sel.toString();
+    if (text.trim().length < 3) return;
+    const box = document.createElement('div');
+    box.appendChild(range.cloneContents());
+    const r = range.getBoundingClientRect();
+    const c = palette(window);
+    selHost = document.createElement('sniphawk-selsave');
+    selHost.style.cssText = `all: initial; position: fixed; z-index: 2147483646; left: ${Math.max(4, Math.min(r.left, innerWidth - 170))}px; top: ${Math.max(4, r.top - 34)}px;`;
+    const root = selHost.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>.b{display:inline-flex;align-items:center;gap:6px;font:600 12px "Segoe UI",system-ui,sans-serif;padding:5px 11px;border-radius:999px;background:${c.accent};color:#fff;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.2)}</style><span class="b">Save as snippet</span>`;
+    root.addEventListener('mousedown', (e) => e.preventDefault());
+    root.addEventListener('click', () => { saveToSnipHawk(box.innerHTML, text, false); if (selHost) { selHost.remove(); selHost = null; } });
+    document.body.appendChild(selHost);
+  }
+
+  /** A question started from SnipHawk: typed into Claude's message box, not sent. */
+  async function claudeFillAsk() {
+    let ask;
+    try { ask = (await chrome.storage.local.get('sh_claude_ask')).sh_claude_ask; } catch (e) { return; }
+    if (!ask || Date.now() - ask.time > 120000) return;
+    for (let i = 0; i < 40; i++) {
+      const box = document.querySelector('div.ProseMirror[contenteditable="true"], [contenteditable="true"][data-placeholder], fieldset [contenteditable="true"], textarea');
+      if (box) {
+        await chrome.storage.local.remove('sh_claude_ask');
+        box.focus();
+        insertText(box, ask.text);
+        if (isField(box)) notifyChanged(box);
+        flashNote('SnipHawk typed your question. Check it, then press Enter to send.', 4500);
+        return;
+      }
+      await sleep(250);
+    }
+  }
+
+  if (onClaude) {
+    let t = null;
+    new MutationObserver(() => { clearTimeout(t); t = setTimeout(claudeButtons, 600); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-is-streaming'] });
+    setTimeout(claudeButtons, 1500);
+    document.addEventListener('mouseup', () => setTimeout(claudeSelection, 10), true);
+    document.addEventListener('mousedown', (e) => { if (selHost && !e.composedPath().includes(selHost)) { selHost.remove(); selHost = null; } }, true);
+    setTimeout(claudeFillAsk, 800);
+  }
+
+  /** "Ask Claude…": write a question (with the ticket's details if you like), then claude.ai opens with it typed in. */
+  async function askClaude(el) {
+    closePicker();
+    const doc = document;
+    const c = palette(window);
+    const sn = looksLikeServiceNow() && ticketNumberHere();
+    let details = '';
+    if (sn) {
+      const get = (n) => { const v = findFieldValue(n, doc.documentElement); return v && v.trim() && !/^-+\s*none\s*-+$/i.test(v.trim()) ? v.trim() : ''; };
+      details = [['Ticket', ticketNumberHere()], ['Short description', get('Short description')], ['Description', get('Description')], ['Category', get('Category')], ['Configuration item', get('Configuration item')]]
+        .filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n');
+      const last = await lastComment('any');
+      if (last) details += `\nLatest activity: ${last.slice(0, 1500)}`;
+    }
+    const host = doc.createElement('sniphawk-ask');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; inset: 0;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>.back{position:fixed;inset:0;background:rgba(5,8,14,.45);display:grid;place-items:start center;padding-top:10vh;font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:${c.text}}
+      .dlg{width:min(560px,calc(100vw - 32px));background:${c.bg};border:1px solid ${c.border};border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.45);padding:16px 18px}
+      h3{margin:0 0 8px;font-size:15px}textarea{width:100%;box-sizing:border-box;min-height:110px;padding:9px 10px;border-radius:8px;border:1px solid ${c.border};background:${c.bg2};color:${c.text};font:inherit;resize:vertical}
+      textarea:focus{outline:none;border-color:${c.accent}}.det{margin-top:8px;font-size:12.5px;color:${c.text2}}.det pre{white-space:pre-wrap;max-height:120px;overflow:auto;background:${c.bg2};border-radius:8px;padding:8px;margin:6px 0 0;font:12px/1.4 inherit}
+      .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;align-items:center}.hint{margin-right:auto;font-size:11.5px;color:${c.text3}}
+      button{height:34px;padding:0 16px;border-radius:8px;border:1px solid ${c.border};background:${c.bg2};color:${c.text};font:inherit;font-weight:600;cursor:pointer}button.go{background:${c.accent};border-color:${c.accent};color:#1a1204}</style>
+      <div class="back"><div class="dlg"><h3>Ask Claude</h3><textarea placeholder="Your question, like: Write a friendly reply explaining how to reset their VPN password"></textarea>
+      ${details ? `<label class="det"><input type="checkbox" checked> Include this ticket's details<pre>${escHtml(details)}</pre></label>` : ''}
+      <div class="acts"><span class="hint">Opens claude.ai with this typed in. You press send.</span><button class="no">Cancel</button><button class="go">Open Claude</button></div></div></div>`;
+    (doc.body || doc.documentElement).appendChild(host);
+    const ta = root.querySelector('textarea');
+    const close = () => host.remove();
+    root.querySelector('.no').addEventListener('click', close);
+    root.querySelector('.back').addEventListener('mousedown', (e) => { if (e.target.classList.contains('back')) close(); });
+    root.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) root.querySelector('.go').click(); });
+    ['keyup', 'keypress', 'input'].forEach((t) => root.addEventListener(t, (e) => e.stopPropagation()));
+    root.querySelector('.go').addEventListener('click', () => {
+      const q = ta.value.trim();
+      if (!q) { ta.focus(); return; }
+      const inc = root.querySelector('.det input');
+      const text = inc && inc.checked ? `${q}\n\n${details}` : q;
+      report('claudeAsk', { text });
+      close();
+    });
+    setTimeout(() => ta.focus(), 0);
+  }
+
   /* ------------------------------------------------ draft rescue (lost typing) */
 
   // Anything long you type in a box is kept on this computer for 24 hours, so a timed-out ServiceNow
@@ -3528,6 +3668,12 @@
         el.focus();
         insertText(el, msg.text);
         if (isField(el)) notifyChanged(el);
+        reply({ ok: true });
+        return;
+      }
+      if (msg && msg.type === 'askClaude') {
+        if (window !== window.top) { reply({ ok: false }); return; }
+        askClaude(editableOf(deepActive()) || document.documentElement);
         reply({ ok: true });
         return;
       }

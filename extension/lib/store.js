@@ -65,6 +65,7 @@
     thTrack: true,          // 1.9: [[%track]] in a ticket adds a "Confirm delivery" TaskHawk task
     thTrackDays: 3,         // ...due this many business days later
     snSaveResolution: true, // 1.9: offer to save resolution notes you typed as a snippet
+    claudeButtons: true,    // "Save to SnipHawk" under Claude's answers on claude.ai
     rememberAnswers: true,  // fill-in forms start with what you typed last time
     suggestSnippet: true,   // a suggested snippet when you click into a reply box
     expansionLog: true,     // keep your last 20 expansions (Recent expansions)

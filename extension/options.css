@@ -500,3 +500,10 @@ textarea.code { font-family: var(--mono); font-size: 12.5px; min-height: 190px; 
 body.privacy #me-grid input { -webkit-text-security: disc; }
 body.privacy .item .prev, body.privacy #ed-preview, body.privacy .fr-item .ctx, body.privacy .exp-item .t, body.privacy .mm-row pre { filter: blur(6px); }
 body.privacy #ed-preview:hover, body.privacy .item .prev:hover { filter: none; }
+
+/* make it a template */
+.tpl-bar { border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+.tpl-bar > b { display: inline-flex; gap: 6px; align-items: center; }
+.tpl-bar .hint { margin: 4px 0 8px; }
+.tpl-row { display: flex; margin: 4px 0; }
+.tpl-row small { color: var(--text-3); margin-left: 4px; }

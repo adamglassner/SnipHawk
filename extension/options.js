@@ -38,7 +38,9 @@
       const pending = (await chrome.storage.local.get('sh_pending_new')).sh_pending_new;
       await chrome.storage.local.remove('sh_pending_new');
       const fresh = pending && Date.now() - pending.time < 60000;
-      newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined, fresh ? pending.tags : undefined);
+      await newSnippet(fresh ? pending.body : '', fresh ? pending.name : undefined, fresh ? pending.tags : undefined, fresh ? pending.html : '');
+      if (fresh && pending.from === 'Claude') toast('Saved from Claude. Give it an abbreviation' + (pending.template ? ', and pick what to swap for fill-ins.' : '.'));
+      if (fresh && pending.template) showTemplateBar(false);
       history.replaceState(null, '', location.pathname);
     } else if (['settings', 'blocklist', 'backup', 'help', 'about', 'insights', 'cheat'].includes(hash)) {
       showView(hash);
@@ -440,13 +442,14 @@
     }).join('');
   }
 
-  async function newSnippet(body, name, tags) {
+  async function newSnippet(body, name, tags, html) {
     let n = 1;
     while (data.snippets.some((s) => s.name === 'new' + (n > 1 ? n : ''))) n++;
     const s = {
       id: store.uid(),
       name: name && !data.snippets.some((x) => x.name === name) ? name : 'new' + (n > 1 ? n : ''),
       body: body || '',
+      ...(html ? { html } : {}),
       folderId: ['all', 'none', 'fav'].includes(folderFilter) || folderFilter.startsWith('tag:') ? null : folderFilter,
       updated: Date.now(),
       ...(Array.isArray(tags) && tags.length ? { tags: tags.map(String).slice(0, 10) } : {}),
@@ -492,6 +495,7 @@
     { icon: 'alarm', label: 'Reminder', insert: 'remind', tip: 'Reminds you to follow up later, with a notification that opens the ticket', more: true },
     { icon: 'clock', label: 'Call timer', insert: 'timer', tip: 'Starts a timer, or puts in how long the call has been', more: true },
     { icon: 'check', label: 'TaskHawk', insert: 'taskhawk', tip: 'Add a task, list this ticket\'s tasks or what\'s done today, tick them off, or make a checklist', more: true },
+    { icon: 'wand', label: 'Make it a template', insert: 'template', tip: 'Swap names, ticket numbers, dates, emails and phone numbers for fill-ins, so it works on any ticket', more: true },
     { icon: 'clipboard', label: 'An earlier copy', insert: 'clipn', tip: 'Something you copied before the last thing ([[%p2]] is the one before)', more: true },
   ];
 
@@ -1263,6 +1267,7 @@
   }
 
   async function useTool(tool, target) {
+    if (tool.insert === 'template') { showTemplateBar(true); return; }
     if (tool.insert === 'field') {
       const label = await dialog({
         title: 'Fill in from the form', icon: 'search', okText: 'Next',
@@ -2061,6 +2066,7 @@
       flush();
     });
     flag('#set-snbar', 'snBar');
+    flag('#set-claude', 'claudeButtons');
     flag('#set-rememberans', 'rememberAnswers');
     flag('#set-suggestsnip', 'suggestSnippet');
     flag('#set-explog', 'expansionLog');
@@ -2258,6 +2264,7 @@
     if (document.activeElement !== $('#th-checklist')) $('#th-checklist').value = st.thChecklist || '';
     renderTaskHawk();
     $('#set-snbar').checked = st.snBar !== false;
+    $('#set-claude').checked = st.claudeButtons !== false;
     $('#set-rememberans').checked = st.rememberAnswers !== false;
     $('#set-suggestsnip').checked = st.suggestSnippet !== false;
     $('#set-explog').checked = st.expansionLog !== false;
@@ -2639,6 +2646,7 @@
       ['Shift+Space', 'Expands the abbreviation before the cursor (change it in Settings)', ''],
       ['Ctrl+Shift+Space', 'The snippet picker. Type : for emoji, # for pinned clips and earlier copies, ! for text you typed before (draft rescue), > for commands', ''],
       ['sh go name', 'In the address bar: open a go link (Tools → Go links)', 'sh go pto'],
+      ['>Ask Claude…', 'In the picker: write a question and claude.ai opens with it typed in (with the ticket\'s details on ServiceNow)', ''],
       ['Alt+Shift+K', 'Copies a summary of the ServiceNow ticket on screen (set it up in Settings → ServiceNow)', 'INC0012345 · Printer jam · Dan Smith'],
       ['Alt+Shift+T', 'Text tools for the selected text', ''],
       ['Alt+Shift+P', 'Pauses SnipHawk for an hour', ''],
@@ -3258,6 +3266,45 @@
     $$('#help [data-go]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showView(a.dataset.go); }));
   }
 
+
+  /* ---------------------------------------------- make a snippet a template */
+
+  /** Above the editor: things that change from ticket to ticket, ticked, to swap for fill-ins. */
+  function showTemplateBar(fromTool) {
+    const s = data.snippets.find((x) => x.id === selectedId);
+    if (!s) return;
+    const text = s.html ? rich.htmlToText(s.html) : s.body;
+    const ideas = core.templateIdeas(text, data.settings.me || {});
+    const old = $('#ed-tpl');
+    if (old) old.remove();
+    if (!ideas.length) { if (fromTool) toast('Nothing to swap: no names, ticket numbers, dates, emails or phone numbers found'); return; }
+    const bar = document.createElement('div');
+    bar.className = 'tpl-bar';
+    bar.id = 'ed-tpl';
+    bar.innerHTML = `<b>${icon('wand')}Make it a template</b><p class="hint">Tick what should change each time. SnipHawk swaps it for a code that fills in by itself or asks you.</p>`
+      + ideas.map((x, i) => `<label class="mini-chk tpl-row"><input type="checkbox" data-i="${i}" checked><span><code>${esc(x.find)}</code> → <code>${esc(x.replace)}</code> <small>${esc(x.why)}</small></span></label>`).join('')
+      + `<div class="inline" style="margin-top:8px"><button class="btn primary sm" id="tpl-go">Swap the ticked ones</button><button class="btn sm ghost" id="tpl-no">Not now</button></div>`;
+    $('#editor').prepend(bar);
+    $('#tpl-no').addEventListener('click', () => bar.remove());
+    $('#tpl-go').addEventListener('click', async () => {
+      const picked = $$('#ed-tpl input:checked').map((c) => ideas[+c.dataset.i]);
+      if (!picked.length) { bar.remove(); return; }
+      await flush('Before making ' + s.name + ' a template');
+      // Longest first, so "Pat Example" is swapped before "Pat".
+      picked.sort((a, b) => b.find.length - a.find.length);
+      for (const x of picked) {
+        const re = new RegExp(x.find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+        if (s.body) s.body = s.body.replace(re, x.replace);
+        if (s.html) s.html = replaceInHtml(s.html, re, x.replace).html;
+      }
+      if (s.html && !s.body) s.body = rich.htmlToText(s.html);
+      s.updated = Date.now();
+      await flush();
+      renderList();
+      renderEditor();
+      toast(`Swapped ${picked.length} thing${picked.length === 1 ? '' : 's'} for fill-ins`);
+    });
+  }
 
   /* ----------------------------------------------------------------- Tools */
 

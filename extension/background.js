@@ -188,6 +188,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg) return;
   if (msg.type === 'stat') { recordUse(String(msg.id), msg.saved, msg.sn); return; }
   if (msg.type === 'expanded') { logExpansion(msg); return; }
+  if (msg.type === 'claudeSave') {
+    chrome.storage.local.set({ sh_pending_new: { body: String(msg.body || ''), html: String(msg.html || ''), template: !!msg.template, from: 'Claude', time: Date.now() } })
+      .then(() => chrome.tabs.create({ url: chrome.runtime.getURL('options.html#new') }));
+    return;
+  }
+  if (msg.type === 'claudeAsk' && msg.text) {
+    chrome.storage.local.set({ sh_claude_ask: { text: String(msg.text).slice(0, 20000), time: Date.now() } }).then(() => chrome.tabs.create({ url: 'https://claude.ai/new' }));
+    return;
+  }
   if (msg.type === 'snSeen' && msg.t && msg.t.number) { seenTicket(msg.t); return; }
   if (msg.type === 'typo') { recordTypo(); return; }
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
@@ -275,6 +284,7 @@ async function doBuildMenus() {
 
   chrome.contextMenus.create({ id: 'add-selection', title: 'SnipHawk: save "%s" as a snippet', contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'pin-selection', title: 'SnipHawk: pin this (keep it handy to paste)', contexts: ['selection'] });
+  chrome.contextMenus.create({ id: 'ask-claude', title: 'SnipHawk: ask Claude…', contexts: ['page', 'editable', 'frame', 'selection'] });
   chrome.contextMenus.create({ id: 'paste-plain', title: 'SnipHawk: paste as plain text', contexts: ['editable'] });
   chrome.contextMenus.create({ id: 'drafts', title: 'SnipHawk: get back text I typed…', contexts: ['editable'] });
   if (chrome.sidePanel || (globalThis.browser && browser.sidebarAction)) chrome.contextMenus.create({ id: 'side-panel', title: 'SnipHawk: open the side panel', contexts: ['page', 'editable', 'frame', 'selection'] });
@@ -294,6 +304,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (id === 'mail-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'mailTask', selection: info.selectionText || '', link: info.linkUrl || '' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'ticket-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'pin-selection' && info.selectionText) { await pinClip(info.selectionText); if (tab) chrome.tabs.sendMessage(tab.id, { type: 'note', text: 'Pinned. Find it in the picker under # and in the toolbar button.' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'ask-claude' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'askClaude' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'paste-plain' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'pastePlain' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'drafts' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'drafts' }, { frameId: info.frameId || 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'side-panel' && tab) { openSidePanel(tab); return; }

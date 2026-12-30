@@ -861,6 +861,39 @@
     return true;
   }
 
+
+  /* ------------------------------------------- turn a saved answer into a template */
+
+  const MONTH_RE = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+  /**
+   * Things in a text that change from ticket to ticket, with the code to put there instead:
+   * [{ find, replace, why }]. me: My info, to spot your own name and phone.
+   */
+  function templateIdeas(text, me = {}) {
+    const t = String(text || '');
+    const out = [];
+    const seen = new Set();
+    const add = (find, replace, why) => { if (!find || seen.has(find) || !t.includes(find)) return; seen.add(find); out.push({ find, replace, why }); };
+    const myName = String(me.name || '').trim();
+    const myFirst = myName.split(/\s+/)[0] || '';
+    // The person you're writing to: "Hi Dan," "Hello Jane Doe,"
+    const g = t.match(/^\s*(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\s+([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?)\s*[,!\n]/im);
+    if (g && g[1] !== myFirst && g[1] !== myName) add(g[1], '[[%field(Caller/Requested for|first)]]', 'the name of the person on the ticket');
+    // Your own name and phone in a sign-off
+    if (myName && t.includes(myName)) add(myName, '[[%me(name)]]', 'your name from My info');
+    if (me.phone && t.includes(me.phone)) add(me.phone, '[[%me(phone)]]', 'your phone from My info');
+    // Ticket numbers
+    const nums = [...new Set(t.match(/\b(?:INC|RITM|REQ|SCTASK|CHG|PRB|TASK|CS)\d{5,10}\b/g) || [])];
+    if (nums.length === 1) add(nums[0], '[[%field(Number)]]', 'the ticket number');
+    else nums.forEach((n) => add(n, '[[%input(Ticket number)]]', 'a ticket number'));
+    // Email addresses, phone numbers, dates
+    (t.match(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).forEach((e) => add(e, '[[%input(Email)]]', 'an email address'));
+    (t.match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g) || []).forEach((ph) => add(ph.trim(), '[[%input(Phone)]]', 'a phone number'));
+    const dateRe = new RegExp(`\\b(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\\s+)?${MONTH_RE}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?\\b|\\b\\d{1,2}/\\d{1,2}/(?:\\d{4}|\\d{2})\\b`, 'g');
+    (t.match(dateRe) || []).forEach((d) => add(d, '[[%datefield(Date)]]', 'a date: asked when it expands'));
+    return out;
+  }
+
   /* --------------------------------------------------------------- typos */
 
   const TYPOS = Object.fromEntries(`abotu about|abscence absence|accomodate accommodate|acheive achieve|acknowlege acknowledge|acording according|adress address|agian again|allready already|anual annual|apparantly apparently|appearence appearance|arguement argument|assistence assistance|assitance assistance|attatch attach|attatched attached|attachement attachment|attachemnt attachment|availible available|avaliable available|acess access|accesss access|basicly basically|becasue because|becuase because|beggining beginning|beleive believe|belive believe|buisness business|calender calendar|catagory category|cemetary cemetery|collegue colleague|comming coming|commitee committee|completly completely|concious conscious|copmuter computer|curiousity curiosity|cusomer customer|custoemr customer|definately definitely|definatly definitely|desicion decision|diffrent different|dissapoint disappoint|doesnt doesn't|dont don't|didnt didn't|isnt isn't|wasnt wasn't|couldnt couldn't|shouldnt shouldn't|wouldnt wouldn't|havent haven't|hasnt hasn't|arent aren't|werent weren't|thats that's|theyre they're|youve you've|embarass embarrass|emial email|eamil email|enviroment environment|equipement equipment|existance existence|experiance experience|familar familiar|finaly finally|foriegn foreign|foward forward|freind friend|futher further|gaurantee guarantee|goverment government|grammer grammar|happend happened|harrass harass|hte the|immediatly immediately|independant independent|infomation information|insatll install|intsall install|interupt interrupt|isssue issue|isue issue|jsut just|knowlege knowledge|knwo know|konw know|liason liaison|libary library|lisence license|maintainance maintenance|managment management|millenium millennium|mispell misspell|neccessary necessary|necesary necessary|noticable noticeable|occassion occasion|occured occurred|occurence occurrence|occuring occurring|oppurtunity opportunity|paralell parallel|pasword password|passowrd password|peice piece|perfomance performance|persue pursue|posession possession|possibilty possibility|prefered preferred|priviledge privilege|probaly probably|problme problem|proffesional professional|publically publicly|recieve receive|recieved received|recived received|reciept receipt|recomend recommend|recommed recommend|refered referred|relevent relevant|remeber remember|reslove resolve|resloved resolved|resovled resolved|responsability responsibility|resturant restaurant|rythm rhythm|schedual schedule|seperate separate|seperated separated|seperately separately|similiar similar|sincerly sincerely|speach speech|succes success|sucess success|succesful successful|sucessful successful|suprise surprise|taht that|teh the|tehy they|thier their|thnaks thanks|thansk thanks|threshhold threshold|ticekt ticket|tikcet ticket|tommorow tomorrow|tommorrow tomorrow|tounge tongue|truely truly|udpate update|upadte update|untill until|usualy usually|waht what|whta what|wich which|whcih which|wierd weird|wnat want|writting writing|yeild yield`.split('|').map((p) => { const i = p.indexOf(' '); return [p.slice(0, i), p.slice(i + 1)]; }));
@@ -1389,7 +1422,7 @@
     formatDate, shiftDate, evaluateMath, formatNumber, expandBody,
     placeholderNames, findPlaceholder, matchAbbreviation, makeLookup, isBlocked,
     browserVersion, MONTHS, DAYS, CARET_MARK, TAB_MARK, humanize, applyMods,
-    parseForm, resolveVariant, isActive, fixTypo, TYPOS, phraseKey, hash, meKey,
+    parseForm, resolveVariant, isActive, fixTypo, TYPOS, templateIdeas, phraseKey, hash, meKey,
     resolveDate, nameFromAddress, parseFieldDate, humanDuration, portalUrl, ticketTypeOf, TICKET_TYPES, zoneId, zoneAbbr, trackingLink, ticketUrl, TICKET_RE, makePassword, uuid, convertUnits, calc,
     markdownToHtml, suggestNames, actionSteps, ACTION, parseDateAnswer, BUILT_IN_CONDITIONS,
   };

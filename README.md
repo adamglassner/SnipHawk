@@ -83,6 +83,17 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.10: Claude
+
+Works with Claude in your browser (claude.ai), on the page itself: no API key or account connection.
+
+| Feature | What it does |
+|---|---|
+| **Save to SnipHawk** | A button under each of Claude's answers makes it a snippet, keeping bold, lists and code. |
+| **Save part of an answer** | Highlight some of an answer and click *Save as snippet*. |
+| **Save as a template** | SnipHawk spots what changes from ticket to ticket (the person's name, ticket numbers, dates, emails, phone numbers, your own name) and swaps the ones you tick for fill-ins like `[[%field(Caller/Requested for\|first)]]`. It's also in the editor under More → *Make it a template*, for any snippet. |
+| **Ask Claude…** | In the picker (`>`), the right-click menu, or the ServiceNow bar's Ticket tools. Write your question, optionally with the ticket's details, and claude.ai opens with it typed in. You check it and press send. |
+
 ### New in 1.9: more with TaskHawk
 
 Needs TaskHawk 1.7 (and TaskHawk for ServiceNow 1.7 for the follow-up and strike parts), linked in Settings → TaskHawk.
