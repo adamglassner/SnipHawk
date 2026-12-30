@@ -1331,6 +1331,8 @@
       .it.act1 b { display: block; font-weight: 600; font-size: 12.5px; }
       .it.act1 .pv { display: block; font-size: 11.5px; }
       .nt { resize: vertical; font-size: 12.5px; }
+      .it.st .pv { color: ${c.text}; font-size: 13px; }
+      .it.st.cur .ab, .it.st.cur .pv { color: ${c.accent2}; font-weight: 600; }
       .btn.sla { cursor: default; color: ${c.text}; font-weight: 600; }
       .btn.pri { flex: 1.7; white-space: nowrap; background: ${c.accent}; color: #fff; font-weight: 600; }
       .btn.pri:hover { background: ${c.accent}; color: #fff; filter: brightness(1.08); }
@@ -1401,9 +1403,17 @@
           ['kb', 'Knowledge article draft', 'Copies a problem / cause / fix draft from this ticket'],
           ['editnote', note ? 'Edit my note on this ticket' : 'Add a private note to this ticket', 'Only on this computer; shows on the bar whenever you open it'],
           ['eod', 'Copy the tickets I worked on today', 'For a handoff or a Teams update'],
+          ['state', 'Change state', (() => { const v = findFieldValue('State', document.documentElement); return v ? 'Now: ' + v : statesFor(type).join(' · '); })()],
           ['claude', 'Ask Claude about this ticket', 'Opens claude.ai with your question and the ticket\'s details typed in']]
           .map(([a, t, d]) => `<div class="it act1" data-a="${a}"><div class="fx"><b>${escHtml(t)}</b><span class="pv">${escHtml(d)}</span></div></div>`).join('')
         + '<div class="act"><div class="btn" data-a="back">Back</div></div>';
+    };
+    const renderStates = () => {
+      panel.classList.remove('wide');
+      const now = (findFieldValue('State', document.documentElement) || '').trim().toLowerCase();
+      panel.innerHTML = `<div class="h">Change state of ${escHtml(number || 'this ticket')}</div>`
+        + statesFor(type).map((st) => `<div class="it st${st.toLowerCase() === now ? ' cur' : ''}" data-state="${escHtml(st)}"><span class="ab">${st.toLowerCase() === now ? '●' : '○'}</span><span class="pv">${escHtml(st)}${st.toLowerCase() === now ? ' (now)' : ''}</span></div>`).join('')
+        + '<div class="act"><div class="btn" data-a="tools">Back</div></div>';
     };
     const renderNote = () => {
       panel.classList.add('wide');
@@ -1567,6 +1577,7 @@
       const tool = e.target.closest('.act1, .note');
       if (tool) {
         const a = tool.dataset.a;
+        if (a === 'state') { renderStates(); return; }
         if (a === 'note' || a === 'editnote') { if (!number) { flashNote('No ticket number here.'); return; } renderNote(); return; }
         w.classList.remove('open');
         if (a === 'fill') fillFromClipboard();
@@ -1577,6 +1588,8 @@
         else if (a === 'claude') askClaude(document.documentElement);
         return;
       }
+      const stRow = e.target.closest('.it.st');
+      if (stRow) { w.classList.remove('open'); changeState(stRow.dataset.state); return; }
       const tk = e.target.closest('.it.tk');
       if (tk) { w.classList.remove('open'); if (tk.dataset.url) report('openUrl', { url: tk.dataset.url }); return; }
       if (btn && btn.dataset.a === 'back') { render(); return; }
@@ -2107,6 +2120,7 @@
       ['Fill this ticket from what I copied (ServiceNow)', () => fillFromClipboard()],
       ['Clone into a new incident (ServiceNow)', () => cloneTicket()],
       ['Assign to me (ServiceNow)', () => assignToMe()],
+      ...[...new Set([...TICKET_STATES.inc, ...TICKET_STATES.task])].map((st) => [`Set state: ${st} (ServiceNow)`, () => changeState(st)]),
       ['Save (ServiceNow)', () => pressButton(['Save'])],
       ['Update (ServiceNow)', () => pressButton(['Update'])],
       ['Resolve (ServiceNow)', () => pressButton(['Resolve', 'Resolve Incident', 'Close Task', 'Close'])],
@@ -2939,6 +2953,39 @@
     const r = fillFromPairs(c.pairs);
     reportFill(r, c.from || 'the other ticket');
     if (c.from) setTimeout(() => { const w = innerControl(findControl('Work notes', document.documentElement)); if (w && !controlValue(w)) setControl(w, 'Cloned from ' + c.from); }, 300);
+  }
+
+  // Ticket tools → Change state: the states for each kind of ticket.
+  const TICKET_STATES = {
+    inc: ['Open', 'In Progress', 'Awaiting Customer', 'On Hold', 'Resolved', 'Cancelled'],
+    task: ['Pending', 'Open', 'Work in Progress', 'Closed Complete', 'Closed Incomplete', 'Closed Skipped'],
+  };
+  const statesFor = (type) => (type === 'inc' ? TICKET_STATES.inc : TICKET_STATES.task);
+
+  /** Sets the ticket's State. "Awaiting Customer" falls back to On Hold + an awaiting reason when that's how the form has it. */
+  function changeState(name) {
+    const c = innerControl(findControl('State', document.documentElement)) || innerControl(findControl('Incident state', document.documentElement));
+    if (!c) { flashNote('No State field on this page.'); return false; }
+    const want = String(name).toLowerCase();
+    const has = (n) => c.tagName !== 'SELECT' || [...c.options].some((o) => o.text.trim().toLowerCase() === n.toLowerCase());
+    let ok = false;
+    let extra = '';
+    if (has(name)) ok = setControl(c, name);
+    else if (/awaiting/.test(want) && has('On Hold')) {
+      ok = setControl(c, 'On Hold');
+      const reason = innerControl(findControl('On hold reason', document.documentElement));
+      if (ok && reason && reason.tagName === 'SELECT') {
+        const opt = [...reason.options].find((o) => /awaiting (customer|caller|user)/i.test(o.text));
+        if (opt) { setControl(reason, opt.text.trim()); extra = ` with On hold reason "${opt.text.trim()}"`; }
+      }
+    } else if (/cancel/.test(want) && has('Canceled')) ok = setControl(c, 'Canceled');
+    if (!ok) { flashNote(`This ticket's State has no "${name}" option.`); return false; }
+    c.dispatchEvent(new Event('change', { bubbles: true }));
+    const after = [];
+    if (/^on hold$/.test(want) && !extra) after.push('pick an On hold reason');
+    if (/resolved|closed|cancel/.test(want) && settings.thAutoDone !== false) completeTicketTasks(false);
+    flashNote(`State set to ${name}${extra}. ` + (after.length ? `Now ${after.join(', ')}, then save` : 'Save') + ' or update the ticket to keep it.', 5000);
+    return true;
   }
 
   /** Bar / picker: Assigned to = you (My info → Name). */

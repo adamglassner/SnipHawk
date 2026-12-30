@@ -83,6 +83,10 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.10.1: change the ticket's state
+
+SnipHawk bar → Ticket tools → **Change state**. Incidents: Open, In Progress, Awaiting Customer, On Hold, Resolved, Cancelled. RITMs and SCTASKs: Pending, Open, Work in Progress, Closed Complete, Closed Incomplete, Closed Skipped. The current state is marked. If the form has no "Awaiting Customer" state, SnipHawk sets On Hold with an "Awaiting Caller/Customer" reason. Also in the picker as `>set state`. Save or update the ticket afterwards to keep it.
+
 ### New in 1.10: Claude
 
 Works with Claude in your browser (claude.ai), on the page itself: no API key or account connection.
