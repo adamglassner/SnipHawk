@@ -698,6 +698,7 @@
     let n = 0;
     walkDeep(document.documentElement, (el) => {
       if (n > 300) return true;
+      if (/^SNIPHAWK-/.test(el.tagName) || /^SNIPHAWK-/.test(((el.getRootNode() || {}).host || {}).tagName || '')) return;
       let label = null;
       let c = null;
       if (el.tagName === 'LABEL') {
@@ -719,7 +720,7 @@
       if (!key || key.length > 60 || key in out) return;
       const v = controlValue(c);
       const t = v == null ? '' : String(v).trim();
-      if (!t || t.length > 400) return;
+      if (!t || t.length > 4000 || /^-+\s*none\s*-+$/i.test(t)) return;
       out[key] = t;
       n++;
     });
@@ -745,7 +746,10 @@
     const sig = JSON.stringify([keys, fields]);
     if (sig === lastSnap) return;
     lastSnap = sig;
-    try { chrome.runtime.sendMessage({ type: 'snRecord', keys, fields }, () => void chrome.runtime.lastError); } catch (e) { /* gone */ }
+    const labels = {};
+    const order = Object.keys(fields);
+    try { for (const f of ticketFields()) labels[f.key] = f.label; } catch (e) { /* just the keys then */ }
+    try { chrome.runtime.sendMessage({ type: 'snRecord', keys, fields, labels, order }, () => void chrome.runtime.lastError); } catch (e) { /* gone */ }
   }
 
   /** Ticket ids and numbers the email window is about (its address, subject and title). */
@@ -1010,6 +1014,13 @@
     const r = await core.expandBody(fmt, expandCtx(document.body || document.documentElement));
     const text = String(r.text || '').replace(/(\s·\s)+$/, '').replace(/^(\s·\s)+/, '').replace(/(\s·\s){2,}/g, ' · ').trim();
     if (!text || !/[A-Z]{2,6}\d{5,}/.test(text)) return false;
+    const ok = await copyText(text);
+    if (ok) flashNote('Copied: ' + text);
+    return ok;
+  }
+
+  /** Puts plain text on the clipboard. */
+  async function copyText(text) {
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
@@ -1019,8 +1030,93 @@
     try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
     ta.remove();
     if (!ok && navigator.clipboard) { try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = false; } }
-    if (ok) flashNote('Copied: ' + text);
     return ok;
+  }
+
+  /* ------------------------------------- copy the fields you pick from a ticket */
+
+  // Boxes on a ticket that aren't ticket information (search boxes, the empty comment boxes…).
+  const NOT_TICKET_FIELDS = /^(search|global search|filter|filter navigator|go to|type to search|search menus|work notes|additional comments.*|comments|post|send|subject|to|cc|bcc|body|message)$/;
+  const cleanLabel = (t) => String(t || '')
+    .replace(/mandatory\s*-\s*must be populated before submit/ig, '')
+    .replace(/field value has changed since last update/ig, '')
+    .replace(/\bread only\b|\bmandatory\b/ig, '')
+    .replace(/[*:]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  /** Every field on the ticket on screen, in page order: [{ key, label, value }]. */
+  function ticketFields() {
+    const out = [];
+    const seen = new Set();
+    walkDeep(document.documentElement, (el) => {
+      if (out.length > 250) return true;
+      if (/^SNIPHAWK-/.test(el.tagName) || /^SNIPHAWK-/.test(((el.getRootNode() || {}).host || {}).tagName || '')) return;
+      let label = null;
+      let c = null;
+      if (el.tagName === 'LABEL') {
+        label = el.textContent;
+        const root = el.getRootNode();
+        c = el.control || null;
+        if (!c && el.htmlFor && root.getElementById) c = root.getElementById(el.htmlFor);
+        if (!c) c = el.querySelector('input, textarea, select');
+        if ((!c || controlValue(c) == null) && el.htmlFor && root.getElementById) {
+          const ro = root.getElementById('sys_readonly.' + el.htmlFor.replace(/^sys_display\./, ''));
+          if (ro) c = ro;
+        }
+        if (c && !visible(c) && !visible(el)) return;
+      } else if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.tagName.includes('-')) {
+        if (el.tagName.includes('-') && /button|icon|tab|menu|link|tooltip|avatar|badge|toggle|pill|chip|heading|header|alert|modal/i.test(el.tagName)) return;
+        label = el.getAttribute('label') || el.getAttribute('aria-label') || el.getAttribute('data-label');
+        c = el;
+        if (!visible(el)) return;
+      }
+      if (!label || !c) return;
+      const nice = cleanLabel(label);
+      const key = normLabel(nice);
+      if (!key || key.length > 120 || seen.has(key) || NOT_TICKET_FIELDS.test(key)) return;
+      let v;
+      if (c.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(c.type)) { if (c.type === 'radio' && !c.checked) return; v = c.type === 'radio' ? (c.value || 'Yes') : (c.checked ? 'Yes' : 'No'); }
+      else v = controlValue(c);
+      const value = v == null ? '' : String(v).replace(/\u00a0/g, ' ').trim();
+      if (!value || /^-+\s*none\s*-+$/i.test(value) || value.length > 20000 || normLabel(value) === key) return;
+      seen.add(key);
+      out.push({ key, label: nice, value });
+    });
+    return out;
+  }
+
+  /** The fields to offer: the ones on screen, or (in ServiceNow's email window) the ticket SnipHawk saw. */
+  async function copyableFields() {
+    let list = [];
+    if (isEmailWindow()) {
+      const res = await bg({ type: 'snFields', keys: emailKeys(), email: true });
+      const f = (res && res.fields) || {};
+      const order = res.order || [];
+      const rank = (k) => (order.includes(k) ? order.indexOf(k) : 1e4);
+      list = Object.keys(f).filter((k) => !NOT_TICKET_FIELDS.test(k) && f[k] && !/^-+\s*none\s*-+$/i.test(String(f[k]))).sort((a, b) => rank(a) - rank(b))
+        .map((k) => ({ key: k, label: (res.labels && res.labels[k]) || k.charAt(0).toUpperCase() + k.slice(1), value: String(f[k]) }));
+    } else list = ticketFields();
+    const rec = await currentRecord(document.documentElement);
+    if (rec.table && rec.sysId) list.push({ key: '~link', label: 'Link to the ticket', value: `${location.origin}/nav_to.do?uri=${encodeURIComponent(rec.table + '.do?sys_id=' + rec.sysId)}`, extra: true });
+    else if (!isEmailWindow()) list.push({ key: '~link', label: 'Link to the ticket', value: topUrl(), extra: true });
+    const last = isEmailWindow() ? '' : await lastComment('any');
+    if (last) list.push({ key: '~last', label: 'Latest activity', value: last, extra: true });
+    return list;
+  }
+
+  /** Fields ticked the first time, per ticket type. After that SnipHawk remembers what you ticked. */
+  const DEFAULT_COPY = {
+    inc: ['number', 'caller', 'short description', 'description'],
+    ritm: ['number', 'item', 'requested for', 'short description', 'description'],
+    sctask: ['number', 'request item', 'requested item', 'requested for', 'short description', 'description'],
+    '': ['number', 'caller', 'requested for', 'short description', 'description'],
+  };
+  const COPY_KEY = 'sh_copy_fields';
+
+  /** "Label: value" lines, values only, or one line joined with " · ". */
+  function formatFields(list, fmt) {
+    if (fmt === 'values') return list.map((f) => f.value).join('\n');
+    if (fmt === 'line') return list.map((f) => f.value.replace(/\s*\n\s*/g, ' ')).join(' · ');
+    return list.map((f) => (f.value.includes('\n') ? `${f.label}:\n${f.value}` : `${f.label}: ${f.value}`)).join('\n');
   }
 
   /** A small note in the corner of the page. */
@@ -1087,11 +1183,29 @@
       .btn { flex: 1; text-align: center; padding: 6px; border-radius: 8px; cursor: pointer; color: ${c.text2}; font-size: 12px; }
       .btn:hover { background: ${c.soft}; color: ${c.text}; }
       .empty { padding: 8px; color: ${c.text3}; font-size: 12px; }
+      .panel.wide { width: 380px; max-height: none; overflow: visible; }
+      .q { box-sizing: border-box; width: calc(100% - 8px); margin: 2px 4px 6px; padding: 6px 9px; border: 1px solid ${c.border}; border-radius: 8px; background: ${c.bg}; color: ${c.text}; font: inherit; outline: none; }
+      .q:focus { border-color: ${c.accent}; }
+      .fl { max-height: 290px; overflow: auto; }
+      .fr { display: flex; gap: 8px; align-items: flex-start; padding: 5px 8px; border-radius: 8px; cursor: pointer; }
+      .fr:hover { background: ${c.soft}; }
+      .fr input { margin: 2px 0 0; accent-color: ${c.accent}; flex: none; }
+      .fr .fx { min-width: 0; flex: 1; }
+      .fr b { display: block; font-weight: 600; font-size: 12px; }
+      .fr span { display: block; color: ${c.text2}; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .fr.extra b { color: ${c.accent2}; }
+      .seg { display: flex; margin: 6px 4px 0; border: 1px solid ${c.border}; border-radius: 8px; overflow: hidden; }
+      .seg div { flex: 1; text-align: center; padding: 5px 4px; font-size: 12px; color: ${c.text2}; cursor: pointer; }
+      .seg div + div { border-left: 1px solid ${c.border}; }
+      .seg div.on { background: ${c.soft}; color: ${c.text}; font-weight: 600; }
+      .btn.pri { flex: 1.7; white-space: nowrap; background: ${c.accent}; color: #fff; font-weight: 600; }
+      .btn.pri:hover { background: ${c.accent}; color: #fff; filter: brightness(1.08); }
     </style><div class="w"><div class="panel"></div><div class="pill" title="Click to open · drag to move"><span class="grip">⋮⋮</span><span class="dot"></span>SnipHawk<span class="x" title="Hide on this page">×</span></div></div>`;
     const w = root.querySelector('.w');
     const panel = root.querySelector('.panel');
     const type = ticketTypeHere();
     const render = () => {
+      panel.classList.remove('wide');
       const forType = activeSnippets.filter((x) => forTicketType(x, type));
       const fav = activeSnippets.filter((x) => x.favorite && !forType.includes(x));
       const item = (x) => `<div class="it" data-id="${escHtml(x.id)}"><span class="ab">${escHtml(x.name)}</span><span class="pv">${x.private && settings.pinHash ? '••••••' : escHtml(core.humanize(x.body, lookup).replace(/\s+/g, ' ').slice(0, 70))}</span></div>`;
@@ -1099,13 +1213,69 @@
       panel.innerHTML = (forType.length ? `<div class="h">For ${escHtml(label)}</div>` + forType.slice(0, 10).map(item).join('') : '')
         + (fav.length ? '<div class="h">Favorites</div>' + fav.slice(0, 10).map(item).join('') : '')
         + (!forType.length && !fav.length ? '<div class="empty">Star snippets, or tag them with the ticket type (incident, ritm, sctask…), and they show up here.</div>' : '')
-        + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="copy">Copy ticket summary</div></div>'
+        + '<div class="act"><div class="btn" data-a="pick">All snippets…</div><div class="btn" data-a="fields">Copy fields…</div><div class="btn" data-a="copy">Copy summary</div></div>'
         + (thLinked ? '<div class="act"><div class="btn" data-a="task">Add to TaskHawk</div>' + (/^(ritm|sctask|req)$/.test(type) ? '<div class="btn" data-a="checklist">Onboarding checklist</div>' : '<div class="btn" data-a="done">Tick off its tasks</div>') + '</div>' : '');
     };
+    // "Copy fields…": tick the fields you want this time; SnipHawk remembers them for the ticket type.
+    let fieldList = [];
+    let picked = new Set();
+    let fmt = 'labels';
+    let pickType = type;
+    const renderFields = async () => {
+      panel.classList.add('wide');
+      panel.innerHTML = '<div class="empty">Reading the ticket…</div>';
+      fieldList = await copyableFields();
+      const saved = ((await chrome.storage.local.get(COPY_KEY).catch(() => ({})))[COPY_KEY]) || {};
+      fmt = saved.fmt || 'labels';
+      const number = ticketNumberHere() || (fieldList.find((f) => f.key === 'number') || {}).value || 'this ticket';
+      pickType = type || core.ticketTypeOf(number) || '';
+      const want = saved[pickType || 'other'] || DEFAULT_COPY[pickType] || DEFAULT_COPY[''];
+      picked = new Set(fieldList.filter((f) => want.includes(f.key)).map((f) => f.key));
+      panel.innerHTML = `<div class="h">Copy from ${escHtml(number)}</div>`
+        + (fieldList.length ? '<input class="q" placeholder="Find a field…">' : '')
+        + '<div class="fl">' + (fieldList.length ? fieldList.map((f) => `<label class="fr${f.extra ? ' extra' : ''}" data-k="${escHtml(f.key)}"><input type="checkbox"${picked.has(f.key) ? ' checked' : ''}><div class="fx"><b>${escHtml(f.label)}</b><span>${escHtml(f.value.replace(/\s+/g, ' ').slice(0, 120))}</span></div></label>`).join('')
+          : '<div class="empty">' + (isEmailWindow() ? 'Open the ticket once first, then come back to this email window.' : 'No fields found on this page.') + '</div>') + '</div>'
+        + `<div class="seg">${[['labels', 'Label: value'], ['values', 'Values only'], ['line', 'One line']].map(([k, t]) => `<div data-f="${k}"${fmt === k ? ' class="on"' : ''}>${t}</div>`).join('')}</div>`
+        + '<div class="act"><div class="btn" data-a="fall">All</div><div class="btn" data-a="fnone">None</div><div class="btn" data-a="back">Back</div><div class="btn pri" data-a="fcopy"></div></div>';
+      countLabel();
+    };
+    const countLabel = () => { const b = panel.querySelector('[data-a="fcopy"]'); if (b) b.textContent = picked.size ? `Copy ${picked.size} field${picked.size === 1 ? '' : 's'}` : 'Copy'; };
+    const savePicks = () => chrome.storage.local.get(COPY_KEY).then((r) => {
+      const all = r[COPY_KEY] || {};
+      all[pickType || 'other'] = [...picked];
+      all.fmt = fmt;
+      return chrome.storage.local.set({ [COPY_KEY]: all });
+    }).catch(() => {});
+    const copyPicked = async () => {
+      const list = fieldList.filter((f) => picked.has(f.key));
+      if (!list.length) { flashNote('Tick the fields you want to copy.'); return; }
+      savePicks();
+      const ok = await copyText(formatFields(list, fmt));
+      w.classList.remove('open');
+      flashNote(ok ? `Copied ${list.length} field${list.length === 1 ? '' : 's'}: ${list.map((f) => f.label).join(', ')}` : 'Couldn\'t copy. Try again.');
+    };
+    panel.addEventListener('change', (e) => {
+      const row = e.target.closest('.fr');
+      if (!row) return;
+      if (e.target.checked) picked.add(row.dataset.k); else picked.delete(row.dataset.k);
+      countLabel();
+    });
+    panel.addEventListener('input', (e) => {
+      if (!e.target.classList.contains('q')) return;
+      const q = e.target.value.trim().toLowerCase();
+      panel.querySelectorAll('.fr').forEach((r) => { r.style.display = !q || r.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+    });
+    panel.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && panel.classList.contains('wide')) { e.preventDefault(); copyPicked(); }
+      if (e.key === 'Escape') w.classList.remove('open');
+    });
+    openFieldsHere = () => { render(); w.classList.add('open'); renderFields(); };
+
     let thLinked = false;
     bg({ type: 'thStatus' }).then((r) => { thLinked = !!(r && r.state === 'linked'); });
     root.querySelector('.pill').addEventListener('mousedown', (e) => e.preventDefault());
-    panel.addEventListener('mousedown', (e) => e.preventDefault());
+    panel.addEventListener('mousedown', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
     // Drag the pill to move the bar anywhere; it stays there on this site (Settings → ServiceNow resets it).
     const pill = root.querySelector('.pill');
     const POS_KEY = 'sh_bar_pos';
@@ -1165,6 +1335,18 @@
     panel.addEventListener('click', async (e) => {
       const it = e.target.closest('.it');
       const btn = e.target.closest('.btn');
+      const seg = e.target.closest('.seg div');
+      if (seg) { fmt = seg.dataset.f; panel.querySelectorAll('.seg div').forEach((d) => d.classList.toggle('on', d === seg)); return; }
+      if (btn && btn.dataset.a === 'fields') { renderFields(); return; }
+      if (btn && btn.dataset.a === 'back') { render(); return; }
+      if (btn && btn.dataset.a === 'fcopy') { copyPicked(); return; }
+      if (btn && (btn.dataset.a === 'fall' || btn.dataset.a === 'fnone')) {
+        const on = btn.dataset.a === 'fall';
+        panel.querySelectorAll('.fr').forEach((r) => { if (r.style.display === 'none') return; r.querySelector('input').checked = on; if (on) picked.add(r.dataset.k); else picked.delete(r.dataset.k); });
+        countLabel();
+        return;
+      }
+      if (e.target.closest('.fr, .q')) return;
       if (btn && btn.dataset.a === 'copy') { w.classList.remove('open'); copyTicketSummary(); return; }
       if (btn && btn.dataset.a === 'task') { w.classList.remove('open'); ticketToTask(); return; }
       if (btn && btn.dataset.a === 'done') { w.classList.remove('open'); completeTicketTasks(true); return; }
@@ -1182,6 +1364,16 @@
     snBar = host;
   }
   let snBarHidden = false;
+  let openFieldsHere = null;
+
+  /** Opens the bar's "Copy fields…" checklist (picker command, right-click, keyboard shortcut). */
+  function openCopyFields() {
+    if (!looksLikeServiceNow()) return false;
+    if (!snBar) { snBarHidden = false; showSnBar(); }
+    if (!snBar || !openFieldsHere) { flashNote('Open a ticket (INC, RITM, SCTASK…) first.'); return false; }
+    openFieldsHere();
+    return true;
+  }
 
   /** The next text box after `el` in page order (for [[%tab]]), skipping hidden and read-only ones. */
   function nextEditable(el) {
@@ -1661,6 +1853,7 @@
       ['Open SnipHawk', () => report('openOptions', {})],
       ['Open Insights', () => report('openOptions', { hash: '#insights' })],
       ['Copy ticket summary (ServiceNow)', () => copyTicketSummary()],
+      ['Copy ticket fields… (ServiceNow)', () => openCopyFields()],
       ['Add this ticket to TaskHawk', () => ticketToTask()],
       ['Tick off this ticket\'s TaskHawk tasks', () => completeTicketTasks(true)],
       ['Make the onboarding checklist in TaskHawk', () => makeChecklist('Onboarding', el)],
@@ -2377,6 +2570,10 @@
       if (msg && msg.type === 'ticketTask') {
         ticketToTask().then((ok) => reply({ ok }), () => reply({ ok: false }));
         return true;
+      }
+      if (msg && msg.type === 'copyFields') {
+        reply({ ok: openCopyFields() });
+        return;
       }
       if (msg && msg.type === 'copyTicket') {
         copyTicketSummary().then((ok) => reply({ ok }), () => reply({ ok: false }));

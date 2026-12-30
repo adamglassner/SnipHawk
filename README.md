@@ -83,6 +83,19 @@ Your snippets stay on your computer, or in your own browser sync. Nothing is sen
 | **ServiceNow onboarding pack** | New-hire snippets that read start date, manager, location and shipping from the RITM. |
 | **Time saved in ServiceNow** | Insights shows time saved by ticket type. |
 
+### New in 1.7: copy the fields you pick
+
+On an incident, RITM or SCTASK (or in its ⋯ → Email window), click the **SnipHawk** button, then **Copy fields…**. You get a list of every field on the ticket: Number, Requested item, Requested for, Short description, Description, Caller, Priority, Assignment group, catalog variables, and anything else on the form. You also get **Link to the ticket** and **Latest activity**.
+
+- Tick the fields you want this time, or use **All** / **None**. Use the box at the top to find a field.
+- Choose how they're copied:
+  - **Label: value**: each field on its own line, like `Requested for: Jane Doe`
+  - **Values only**
+  - **One line**: the values joined with ` · `
+- Click **Copy** (or press Enter). SnipHawk remembers what you ticked separately for incidents, RITMs and SCTASKs.
+
+You can also open it by right-clicking and choosing *SnipHawk: copy ticket fields…*, or from the picker. To give it a keyboard shortcut, set one in your browser's extension shortcuts (`chrome://extensions/shortcuts`).
+
 ### New in 1.6: TaskHawk
 
 Link SnipHawk with [TaskHawk](https://github.com/adamglassner/taskflare) (1.5 or newer) in **Settings → TaskHawk**. TaskHawk asks you to allow it, and to let SnipHawk see your tasks. Everything stays on your PC.

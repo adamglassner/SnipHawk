@@ -189,7 +189,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'phrases' && Array.isArray(msg.list)) { recordPhrases(msg.list); return; }
   if (msg.type === 'suggestionsSeen') { markSuggestionsSeen(); return; }
   if (msg.type === 'copied' && typeof msg.text === 'string') { rememberClip(msg.text); return; }
-  if (msg.type === 'snRecord' && Array.isArray(msg.keys) && msg.fields) { rememberRecord(msg.keys, msg.fields); return; }
+  if (msg.type === 'snRecord' && Array.isArray(msg.keys) && msg.fields) { rememberRecord(msg.keys, msg.fields, msg.labels, msg.order); return; }
+  if (msg.type === 'snFields') { recordFor(msg).then((rec) => reply(rec ? { fields: rec.fields, labels: rec.labels || {}, order: rec.order || [] } : { fields: {} }), () => reply({ fields: {} })); return true; }
   if (msg.type === 'timer') { callTimer(msg.what).then((ms) => reply({ ms }), () => reply({ ms: 0 })); return true; }
   if (msg.type === 'remind') { addReminder(msg).then(() => reply({ ok: true }), () => reply({ ok: false })); return true; }
   if (msg.type === 'reminders') { reminders().then((list) => reply({ list }), () => reply({ list: [] })); return true; }
@@ -268,6 +269,7 @@ async function doBuildMenus() {
   chrome.contextMenus.create({ id: 'save-form', title: 'SnipHawk: save this form as a snippet', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'ticket-task', title: 'SnipHawk: add this ticket to TaskHawk', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'copy-ticket', title: 'SnipHawk: copy ticket summary', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
+  chrome.contextMenus.create({ id: 'copy-fields', title: 'SnipHawk: copy ticket fields…', contexts: ['page', 'frame'], documentUrlPatterns: ['*://*.service-now.com/*', '*://*.servicenow.com/*'] });
   chrome.contextMenus.create({ id: 'pause', title: (await isPaused()) ? 'SnipHawk: turn back on' : 'SnipHawk: pause for an hour', contexts: ['page', 'editable', 'frame'] });
   chrome.contextMenus.create({ id: 'block-site', title: 'SnipHawk: turn off on this site', contexts: ['page', 'frame'] });
 }
@@ -275,6 +277,7 @@ async function doBuildMenus() {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId);
   if (id === 'ticket-task' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
+  if (id === 'copy-fields' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyFields' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id === 'copy-ticket' && tab) { chrome.tabs.sendMessage(tab.id, { type: 'copyTicket' }, { frameId: 0 }, () => void chrome.runtime.lastError); return; }
   if (id.startsWith('snip:')) {
     if (!tab) return;
@@ -358,24 +361,30 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
 // While you're on a ServiceNow ticket, its fields are kept (only while the browser is open) so that
 // "⋯ → Email" can fill in [[%field(Caller|first)]] and friends: the email window doesn't show them.
 const SN_KEY = 'sh_sn_records';
-async function rememberRecord(keys, fields) {
+async function rememberRecord(keys, fields, labels, order) {
   const store_ = chrome.storage.session || chrome.storage.local;
   const list = (await store_.get(SN_KEY))[SN_KEY] || [];
   const ks = keys.map((k) => String(k).toLowerCase()).slice(0, 6);
   const i = list.findIndex((r) => r.keys.some((k) => ks.includes(k)));
   const old = i >= 0 ? list.splice(i, 1)[0] : { keys: [], fields: {} };
-  const rec = { keys: [...new Set([...ks, ...old.keys])].slice(0, 8), fields: { ...old.fields, ...fields }, time: Date.now() };
+  const rec = { keys: [...new Set([...ks, ...old.keys])].slice(0, 8), fields: { ...old.fields, ...fields }, labels: { ...(old.labels || {}), ...(labels || {}) }, order: Array.isArray(order) && order.length ? order : (old.order || []), time: Date.now() };
   list.unshift(rec);
   await store_.set({ [SN_KEY]: list.slice(0, 40) });
 }
 
-async function recordFieldFor(msg) {
+/** The saved ticket for these ids/numbers. */
+async function recordFor(msg) {
   const store_ = chrome.storage.session || chrome.storage.local;
   const list = (await store_.get(SN_KEY))[SN_KEY] || [];
   const ks = (msg.keys || []).map((k) => String(k).toLowerCase());
   let rec = list.find((r) => r.keys.some((k) => ks.includes(k)));
   // An email window with no ticket number or id at all: use the ticket you were just on (last 30 minutes).
   if (!rec && msg.email && !ks.length && list[0] && Date.now() - list[0].time < 30 * 60000) rec = list[0];
+  return rec || null;
+}
+
+async function recordFieldFor(msg) {
+  const rec = await recordFor(msg);
   if (!rec) return { value: '', found: false };
   const want = String(msg.label || '');
   const f = rec.fields;
@@ -619,6 +628,11 @@ chrome.commands && chrome.commands.onCommand.addListener(async (cmd, tab) => {
   if (cmd === 'ticket-task') {
     const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
     if (t) chrome.tabs.sendMessage(t.id, { type: 'ticketTask' }, { frameId: 0 }, () => void chrome.runtime.lastError);
+    return;
+  }
+  if (cmd === 'copy-fields') {
+    const [t] = tab ? [tab] : await chrome.tabs.query({ active: true, currentWindow: true });
+    if (t) chrome.tabs.sendMessage(t.id, { type: 'copyFields' }, { frameId: 0 }, () => void chrome.runtime.lastError);
     return;
   }
   if (cmd === 'copy-ticket') {
